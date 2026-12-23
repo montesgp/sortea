@@ -43,7 +43,8 @@ async function authenticate(request: FastifyRequest): Promise<AdminIdentity> {
 	return identity;
 }
 
-async function isPlatformAdmin(request: FastifyRequest, userId: string): Promise<boolean> {
+/** Whether the user is platform staff, whatever role they also hold in the organization. */
+export async function isPlatformAdmin(request: FastifyRequest, userId: string): Promise<boolean> {
 	const rows = await request.server.deps.db.withPlatform((db) =>
 		db.select({ userId: s.platformAdmins.userId }).from(s.platformAdmins).where(eq(s.platformAdmins.userId, userId))
 	);

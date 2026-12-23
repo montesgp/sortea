@@ -6,9 +6,9 @@ import { adminHeaders, createTenant, createTestContext, headers, openCampaign, o
 /**
  * The live coupon lookup (S7): during the stream an operator types each
  * extract and sees whether the coupon was sold, whether it plays the draw or
- * holds an award, and, for a coupon that holds one, the holder's name, city and
- * chances (owner-feedback-2026-11-14 S3: no consent). Never document, email,
- * phone or address.
+ * holds an award, and, for a coupon that holds one, the holder's name and
+ * chances (owner-feedback-2026-11-14 S3: no consent). Never the city
+ * (direct-raffle-checkout S25), document, email, phone or address.
  */
 let ctx: TestContext;
 let tenant: TenantFixture;
@@ -20,7 +20,7 @@ interface Lookup {
 	outcome: 'not_sold' | 'void' | 'eligible';
 	manifest: { round: number; status: 'eligible' | 'void' | null } | null;
 	awards: { prize: string; position: number; slot: number; round: number; role: 'winner' | 'alternate'; rank: number; status: string }[];
-	identity: { visibility: 'shown'; name: string; city: string | null; chances: number } | { visibility: 'not_applicable' };
+	identity: { visibility: 'shown'; name: string; chances: number } | { visibility: 'not_applicable' };
 }
 
 const buyer = (document: string, firstName: string, city: string) => ({
@@ -33,8 +33,8 @@ const buyer = (document: string, firstName: string, city: string) => ({
 	province: 'Neuquén',
 	city
 });
-// Whatever the role, none of this may ever appear.
-const forbiddenData = /31\.?000\.?0|@example\.com|5555|Neuquén|DNI|documentNumber|email|phone/;
+// Whatever the role, none of this may ever appear: the buyers' cities neither (S25).
+const forbiddenData = /31\.?000\.?0|@example\.com|5555|Neuquén|Zapala|Chos Malal|"city"|DNI|documentNumber|email|phone/;
 
 async function paidOrder(target: TenantFixture, overrides: Record<string, unknown>) {
 	ctx.clock.now = new Date(ctx.clock.now.getTime() + 60_000);
@@ -155,7 +155,9 @@ describe('coupon lookup while the campaign sells (S7)', () => {
 			tx.select().from(s.auditEvents).where(and(eq(s.auditEvents.action, 'campaign.coupon_looked_up'), eq(s.auditEvents.targetId, tenant.campaignId)))
 		);
 		expect(rows.length).toBeGreaterThan(0);
-		expect(rows.at(-1)).toMatchObject({ actorType: 'admin', actorId: tenant.operatorId, targetType: 'campaign', metadata: { entryNumber: coupons.ana[0], outcome: 'eligible', identity: 'not_applicable' } });
+		// The rows come in no set order and other tests search the same coupon as other users: pick this search's own row.
+		const row = rows.find((candidate) => candidate.actorId === tenant.operatorId && (candidate.metadata as { entryNumber?: number }).entryNumber === coupons.ana[0]);
+		expect(row).toMatchObject({ actorType: 'admin', actorId: tenant.operatorId, targetType: 'campaign', metadata: { entryNumber: coupons.ana[0], outcome: 'eligible', identity: 'not_applicable' } });
 		expect(JSON.stringify(rows)).not.toMatch(/Ana|Zapala|Berta|Chos Malal/);
 		expect(JSON.stringify(rows)).not.toMatch(forbiddenData);
 	});
@@ -205,15 +207,15 @@ describe('coupon lookup on draw night (S7)', () => {
 
 		const ana = await found(String(coupons.ana[0]));
 		expect(ana.awards).toEqual([{ prize: 'Moto', position: 1, slot: 1, round: 1, role: 'winner', rank: 1, status: 'pending_verification' }]);
-		expect(ana.identity).toEqual({ visibility: 'shown', name: 'Ana Sorteada', city: 'Zapala', chances: 3 });
+		expect(ana.identity).toEqual({ visibility: 'shown', name: 'Ana Sorteada', chances: 3 });
 
 		const berta = await found(String(coupons.berta[0]));
 		expect(berta.awards).toEqual([{ prize: '$100.000', position: 2, slot: 1, round: 1, role: 'winner', rank: 1, status: 'pending_verification' }]);
-		expect(berta.identity).toEqual({ visibility: 'shown', name: 'Berta Sorteada', city: 'Chos Malal', chances: 2 });
+		expect(berta.identity).toEqual({ visibility: 'shown', name: 'Berta Sorteada', chances: 2 });
 		const alternate = await found(String(coupons.berta[1]));
 		expect(alternate.awards).toEqual([{ prize: 'Moto', position: 1, slot: 1, round: 1, role: 'alternate', rank: 1, status: 'pending_verification' }]);
-		expect(alternate.identity).toEqual({ visibility: 'shown', name: 'Berta Sorteada', city: 'Chos Malal', chances: 2 });
-		for (const result of [ana, berta, alternate]) expect(Object.keys(result.identity).sort()).toEqual(['chances', 'city', 'name', 'visibility']);
+		expect(alternate.identity).toEqual({ visibility: 'shown', name: 'Berta Sorteada', chances: 2 });
+		for (const result of [ana, berta, alternate]) expect(Object.keys(result.identity).sort()).toEqual(['chances', 'name', 'visibility']);
 	});
 
 	it('gives an owner, who may see personal data elsewhere, exactly the same answer', async () => {
@@ -226,13 +228,13 @@ describe('coupon lookup on draw night (S7)', () => {
 		const [order] = await ctx.db.withTenant(tenant.id, (tx) => tx.select().from(s.orders).where(eq(s.orders.id, anaOrderId)));
 		await ctx.db.withTenant(tenant.id, (tx) =>
 			tx.insert(s.contactConsents).values([
-				{ organizationId: tenant.id, contactId: order!.contactId, purpose: 'winner_publicity', granted: false, policyVersion: 'p1', source: 'checkout', orderId: anaOrderId },
-				{ organizationId: tenant.id, contactId: order!.contactId, purpose: 'winner_publicity', granted: false, policyVersion: 'p1', source: 'support', orderId: null }
+				{ organizationId: tenant.id, contactId: order!.contactId!, purpose: 'winner_publicity', granted: false, policyVersion: 'p1', source: 'checkout', orderId: anaOrderId },
+				{ organizationId: tenant.id, contactId: order!.contactId!, purpose: 'winner_publicity', granted: false, policyVersion: 'p1', source: 'support', orderId: null }
 			])
 		);
 		const ana = await found(String(coupons.ana[0]));
 		expect(ana.awards).toHaveLength(1);
-		expect(ana.identity).toEqual({ visibility: 'shown', name: 'Ana Sorteada', city: 'Zapala', chances: 3 });
+		expect(ana.identity).toEqual({ visibility: 'shown', name: 'Ana Sorteada', chances: 3 });
 	});
 
 	it('still answers "not sold" for a coupon nobody bought', async () => {

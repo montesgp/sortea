@@ -19,6 +19,7 @@ const url = databaseUrl();
 try {
 	console.log(`Pre-deploy: database ${describeDatabase(url)}`);
 	const applied = await runMigrations(url, {
+		onNotice: (message) => console.log(`Migration notice: ${message}`),
 		async beforeMigrate(plan) {
 			console.log(`Pending migrations: ${plan.pending.join(', ')}`);
 			if (!plan.hasData) return console.log('Fresh database: no pre-migration backup needed.');

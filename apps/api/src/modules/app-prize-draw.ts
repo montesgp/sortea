@@ -4,7 +4,7 @@ import { drawFromBeacon, sha256Hex } from '@sortea/domain/server';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { AppDeps } from '../context';
-import { actorType, requireAdminAny, type AdminContext } from '../lib/admin-context';
+import { actorType, requireAdmin, requireAdminAny, type AdminContext } from '../lib/admin-context';
 import { audit } from '../lib/audit';
 import type { Beacon } from '../lib/drand';
 import { ApiError, notFound, parse } from '../lib/errors';
@@ -278,6 +278,34 @@ export async function appPrizeDrawRoutes(app: FastifyInstance) {
 	const { deps } = app;
 	const idParams = z.object({ id: z.uuid() });
 	const prizeParams = idParams.extend({ prizeId: z.uuid() });
+
+	/**
+	 * The coupons in play for the room's "Mezclar" (raffle-upgrade-2026-12-23 S5, ADR 0026 §7): every
+	 * eligible coupon with no award, with the abbreviated name the reel shows, once the round's
+	 * manifest is published. Read with the room's permission and written nowhere: mixing is
+	 * presentation only and never touches a tirada. Compact for 10.000 coupons: each distinct name
+	 * once, and each coupon as `[entryNumber, name index]`, ascending.
+	 */
+	app.get('/admin/campaigns/:id/app-draw/coupons', async (request) => {
+		const admin = await requireAdmin(request, 'draws.run');
+		const { id } = parse(idParams, request.params);
+		return deps.db.withTenant(admin.tenant.id, async (tx) => {
+			const campaign = await campaignForAwards(tx, id);
+			if (!(await roundManifest(tx, campaign))) throw new ApiError(409, 'manifest_required', appPrizeDrawMessages.manifest_required);
+			const candidates = await appDrawCandidates(tx, campaign.id);
+			const names: string[] = [];
+			const index = new Map<string, number>();
+			const coupons = candidates.map((candidate): [number, number] => {
+				let name = index.get(candidate.maskedName);
+				if (name === undefined) {
+					name = names.push(candidate.maskedName) - 1;
+					index.set(candidate.maskedName, name);
+				}
+				return [candidate.entryNumber, name];
+			});
+			return { campaign: { id: campaign.id, round: campaign.currentRound, entryDigits: campaign.entryDigits }, candidateCount: coupons.length, names, coupons };
+		});
+	});
 
 	app.get('/admin/campaigns/:id/app-draw/prizes', async (request) => {
 		const admin = await requireAdminAny(request, drawRoles);

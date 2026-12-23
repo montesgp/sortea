@@ -65,6 +65,14 @@ describe('runMigrations', () => {
 		expect(plans).toHaveLength(1);
 	});
 
+	// odd/tasks/buyer-identity-dni.md S3: what a data migration says (0039's counts) reaches the release log;
+	// Postgres's own notices ("already exists, skipping", "does not exist, skipping", role grants) do not.
+	it('hands what the migrations raise to onNotice, without the server’s own notices', async () => {
+		const notices: string[] = [];
+		await runMigrations(url, { onNotice: (message) => void notices.push(message) });
+		expect(notices).toEqual(['person identity: 0 CUIT/CUIL identifiers rewritten to DNI, 0 redundant removed, 0 left as they were because another contact holds that DNI']);
+	});
+
 	it('on a database of the previous release reports its data, and a failing backup stops the migration', async () => {
 		await runMigrations(url, { migrationsFolder: previousRelease() });
 		const plans: MigrationPlan[] = [];

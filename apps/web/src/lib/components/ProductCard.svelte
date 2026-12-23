@@ -33,6 +33,25 @@
 	let adding = $state(false);
 	let chooser = $state<ReturnType<typeof VariantChooser>>();
 	let trigger = $state<HTMLButtonElement>();
+	// A long description shows its first lines with "Leer más" (raffle-upgrade L13). Without JavaScript, or
+	// when it fits, it is shown whole: the clamp only applies once the browser measured it does not fit.
+	let text = $state<HTMLParagraphElement>();
+	let clamped = $state(false);
+	let expanded = $state(false);
+	$effect(() => {
+		const node = text;
+		if (!node) return;
+		const measure = () => {
+			if (expanded) return;
+			node.classList.add('clamp');
+			clamped = node.scrollHeight > node.clientHeight + 1;
+			if (!clamped) node.classList.remove('clamp');
+		};
+		measure();
+		const observer = new ResizeObserver(measure);
+		observer.observe(node);
+		return () => observer.disconnect();
+	});
 </script>
 
 <article class="card">
@@ -53,7 +72,18 @@
 	</div>
 	<p class="kind">{product.kind === 'digital' ? 'Digital, descarga inmediata' : 'Producto físico'}</p>
 	<h3>{product.name}</h3>
-	<p class="description">{product.description}</p>
+	<div class="about">
+		<p class="description" class:clamp={clamped && !expanded} id="description-{product.id}" bind:this={text}>{product.description}</p>
+		{#if clamped}
+			<button
+				type="button"
+				class="more"
+				aria-expanded={expanded}
+				aria-controls="description-{product.id}"
+				onclick={() => (expanded = !expanded)}>{expanded ? 'Leer menos' : 'Leer más'}</button
+			>
+		{/if}
+	</div>
 	{#if variant}
 		<div class="buy">
 			<span class="money price">{samePrice ? '' : 'Desde '}{money(fromPrice, variant.currency)}</span>
@@ -158,6 +188,26 @@
 		font-size: var(--step--1);
 	}
 
+	.description.clamp {
+		display: -webkit-box;
+		-webkit-box-orient: vertical;
+		-webkit-line-clamp: 3;
+		line-clamp: 3;
+		overflow: hidden;
+	}
+
+	.more {
+		margin-top: 0.2rem;
+		padding: 0;
+		border: 0;
+		background: none;
+		color: var(--text);
+		font: 600 var(--step--1) / 1.4 var(--font-body);
+		text-decoration: underline;
+		text-underline-offset: 0.2em;
+		cursor: pointer;
+	}
+
 	/* Price above a full-width button on every card, so a longer price never
 	   changes the layout of one card against the others. */
 	.buy {
@@ -208,7 +258,7 @@
 			padding: 1rem;
 		}
 
-		.description {
+		.about {
 			order: 1;
 		}
 

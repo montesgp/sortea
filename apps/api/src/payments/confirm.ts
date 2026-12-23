@@ -1,18 +1,23 @@
-import { and, count, eq, inArray, publishOpsEvent, schema as s, sql, type Tx } from '@sortea/db';
+import { and, count, eq, inArray, publishOpsEvent, schema as s, sql, type BuyerSnapshot, type Tx } from '@sortea/db';
 import {
 	acceptsParticipations,
 	applyPaymentToOrder,
 	computeEntryAllocation,
+	isDirectOrigin,
 	mapMercadoPagoStatus,
 	matchPaymentToOrder,
+	normalizeEmail,
+	ofPaidOrder,
+	payerIdentity,
 	remainingCoupons,
 	type OrderStatus
 } from '@sortea/domain';
 import { holderPseudonym } from '@sortea/domain/server';
 import { audit } from '../lib/audit';
 import { campaignGate, reservedCoupons, testAccountKind } from '../lib/campaign-state';
+import { ApiError } from '../lib/errors';
 import { enqueue } from '../lib/outbox';
-import type { ProviderPayment } from './provider';
+import type { ProviderPayer, ProviderPayment } from './provider';
 
 export type ConfirmationOutcome =
 	/** A Mercado Pago order nobody tried to pay yet (its creation is notified too): nothing to apply. */
@@ -39,6 +44,17 @@ export interface ConfirmationContext {
 }
 
 /**
+ * The approved payment of a direct-link order whose payer could not be read (odd/tasks/direct-raffle-checkout.md
+ * L6): nothing is written and the caller answers non-2xx, so Mercado Pago (or a person) retries, instead
+ * of confirming a purchase nobody can be found for.
+ */
+export class PayerUnavailableError extends ApiError {
+	constructor() {
+		super(503, 'payer_unavailable', 'Mercado Pago todavía no informó quién pagó. Probá de nuevo en unos minutos');
+	}
+}
+
+/**
  * Applies a payment that was read from the provider API (never from a
  * webhook body or a browser redirect) to its order, inside one transaction:
  * payment row, order status, participations, stock and outbox (FR-PAY-03).
@@ -48,6 +64,10 @@ export interface ConfirmationContext {
  * of the same webhook therefore confirm the order exactly once (AC-01).
  * A payment row only ever updates for its own order: a provider id already
  * stored for another order is recorded as a mismatch and changes nothing.
+ *
+ * A direct-link order gets its buyer and contact from the payer before its chances
+ * (odd/tasks/direct-raffle-checkout.md S5, L6); without a readable payer it throws
+ * `PayerUnavailableError` and the transaction writes nothing.
  */
 export async function applyVerifiedPayment(tx: Tx, context: ConfirmationContext, payment: ProviderPayment): Promise<ConfirmationOutcome> {
 	if (payment.attempts === 0) return 'no_payment';
@@ -98,16 +118,18 @@ export async function applyVerifiedPayment(tx: Tx, context: ConfirmationContext,
 			amountMinor: payment.amountMinor,
 			currency: payment.currency,
 			collectorId: payment.collectorId,
+			providerOperationId: payment.operationId,
 			...latest,
 			updatedAt: context.now
 		})
 		.onConflictDoUpdate({
 			target: [s.payments.organizationId, s.payments.provider, s.payments.providerPaymentId],
-			// The first approval stays: a refunded or charged-back order reports none (ADR 0018). Fees, net
-			// and release stay too when this read brings none (the payment read failed).
+			// The first approval stays: a refunded or charged-back order reports none (ADR 0018). Fees, net,
+			// release and the operation number stay too when this read brings none (the payment read failed).
 			set: {
 				...latest,
 				approvedAt: sql`coalesce(${s.payments.approvedAt}, excluded.approved_at)`,
+				providerOperationId: sql`coalesce(excluded.provider_operation_id, ${s.payments.providerOperationId})`,
 				feeMinor: sql`coalesce(excluded.fee_minor, ${s.payments.feeMinor})`,
 				netMinor: sql`coalesce(excluded.net_minor, ${s.payments.netMinor})`,
 				releaseDate: sql`coalesce(excluded.release_date, ${s.payments.releaseDate})`,
@@ -138,14 +160,19 @@ export async function applyVerifiedPayment(tx: Tx, context: ConfirmationContext,
 	const transition = applyPaymentToOrder(order.status, status);
 	if (!transition.changed) return 'no_change';
 
+	// A direct-link or chance-selection order (odd/tasks/checkout-insights.md S1) gets its buyer from the payer.
+	const needsBuyer = transition.effect === 'confirm' && isDirectOrigin(order.origin) && order.contactId === null;
+	if (needsBuyer && payment.payer === null) throw new PayerUnavailableError();
+	const payer = needsBuyer ? await buyerFromPayer(tx, context, order, payment.payer!) : null;
+
 	const approvedAt = payment.approvedAt ?? context.now;
 	await tx
 		.update(s.orders)
-		.set({ status: transition.status, paidAt: transition.effect === 'confirm' ? approvedAt : order.paidAt, updatedAt: context.now })
+		.set({ status: transition.status, paidAt: transition.effect === 'confirm' ? approvedAt : order.paidAt, ...payer, updatedAt: context.now })
 		.where(eq(s.orders.id, order.id));
 
 	if (transition.effect === 'confirm') {
-		const entries = await allocateEntries(tx, context, order, approvedAt, payment.id);
+		const entries = await allocateEntries(tx, context, payer ? { ...order, ...payer } : order, approvedAt, payment.id);
 		await decrementStock(tx, context, order.id);
 		await enqueue(tx, context.organizationId, 'order.paid', `order.paid:${order.id}`, { orderId: order.id, entries });
 	}
@@ -193,6 +220,82 @@ export function knownProviderFinancials(payment: ProviderPayment) {
 }
 
 type OrderRow = typeof s.orders.$inferSelect;
+
+/**
+ * The buyer of a direct-link order, from whoever Mercado Pago says paid (odd/tasks/direct-raffle-checkout.md
+ * S1, S5, S6, L6): the contact of its identity (`payerIdentity`), created when new, with the payer's name and
+ * email; an existing contact keeps its email, like the cart's, and gets this one only when it had none (L7).
+ * Without an identity the contact is created without identifier and audited: the purchase still
+ * participates. A missing email is recorded on the order. The buyer keeps where its name came from and
+ * the payer's phone (odd/tasks/order-buyer-data.md S1); a new contact gets the phone too.
+ */
+async function buyerFromPayer(
+	tx: Tx,
+	context: ConfirmationContext,
+	order: OrderRow,
+	payer: ProviderPayer
+): Promise<{ contactId: string; buyer: BuyerSnapshot; buyerEmailMissing: boolean }> {
+	const email = payer.email ? normalizeEmail(payer.email) : null;
+	const buyer: BuyerSnapshot = {
+		firstName: payer.firstName ?? '',
+		lastName: payer.lastName ?? '',
+		email,
+		phone: payer.phone,
+		...(payer.nameSource ? { nameSource: payer.nameSource } : {})
+	};
+	const identity = payerIdentity(payer);
+	const existing = identity ? await contactByIdentity(tx, identity) : null;
+	if (existing) {
+		await fillMissingEmail(tx, existing, email, context.now);
+		return { contactId: existing, buyer, buyerEmailMissing: email === null };
+	}
+
+	const [contact] = await tx
+		.insert(s.contacts)
+		.values({ organizationId: context.organizationId, firstName: buyer.firstName, lastName: buyer.lastName, email, phone: buyer.phone, createdAt: context.now })
+		.returning({ id: s.contacts.id });
+	if (!identity) {
+		await audit(tx, {
+			organizationId: context.organizationId,
+			actorType: 'provider',
+			action: 'order.payer_unidentified',
+			targetType: 'order',
+			targetId: order.id,
+			metadata: { contactId: contact!.id }
+		});
+		return { contactId: contact!.id, buyer, buyerEmailMissing: email === null };
+	}
+	const inserted = await tx
+		.insert(s.contactIdentifiers)
+		.values({ organizationId: context.organizationId, contactId: contact!.id, documentType: identity.type, documentNumber: identity.number })
+		.onConflictDoNothing()
+		.returning({ contactId: s.contactIdentifiers.contactId });
+	if (inserted.length > 0) return { contactId: contact!.id, buyer, buyerEmailMissing: email === null };
+	// A concurrent payment or checkout registered the same identity first: the purchase joins that contact, and
+	// the one created here, which nothing references yet, goes, so no payer data is kept without a purchase
+	// (odd/tasks/cleanup-2026-11-28.md S3).
+	await tx.delete(s.contacts).where(eq(s.contacts.id, contact!.id));
+	const contactId = (await contactByIdentity(tx, identity))!;
+	await fillMissingEmail(tx, contactId, email, context.now);
+	return { contactId, buyer, buyerEmailMissing: email === null };
+}
+
+/** Filling a missing email is not replacing one: a contact with an email keeps it (odd/tasks/direct-raffle-checkout.md L7). */
+async function fillMissingEmail(tx: Tx, contactId: string, email: string | null, now: Date): Promise<void> {
+	if (email === null) return;
+	await tx
+		.update(s.contacts)
+		.set({ email, updatedAt: now })
+		.where(and(eq(s.contacts.id, contactId), sql`${s.contacts.email} is null`));
+}
+
+async function contactByIdentity(tx: Tx, identity: NonNullable<ReturnType<typeof payerIdentity>>): Promise<string | null> {
+	const [identifier] = await tx
+		.select({ contactId: s.contactIdentifiers.contactId })
+		.from(s.contactIdentifiers)
+		.where(and(eq(s.contactIdentifiers.documentType, identity.type), eq(s.contactIdentifiers.documentNumber, identity.number)));
+	return identifier?.contactId ?? null;
+}
 
 async function allocateEntries(tx: Tx, context: ConfirmationContext, order: OrderRow, approvedAt: Date, providerPaymentId: string): Promise<number> {
 	if (!order.campaignId || !order.ruleVersionId) return 0;
@@ -244,6 +347,8 @@ async function allocateEntries(tx: Tx, context: ConfirmationContext, order: Orde
 		return 0;
 	}
 
+	// The coupons go to the buyer's contact: a direct-link order gets it from its payment before this (odd/tasks/direct-raffle-checkout.md S5).
+	const contactId = ofPaidOrder(order.contactId);
 	const items = await tx.select().from(s.orderItems).where(eq(s.orderItems.orderId, order.id));
 	const [already] = await tx
 		.select({ value: count() })
@@ -251,7 +356,7 @@ async function allocateEntries(tx: Tx, context: ConfirmationContext, order: Orde
 		.where(
 			and(
 				eq(s.participationEntries.campaignId, campaign.id),
-				eq(s.participationEntries.contactId, order.contactId),
+				eq(s.participationEntries.contactId, contactId),
 				eq(s.participationEntries.status, 'eligible')
 			)
 		);
@@ -281,7 +386,7 @@ async function allocateEntries(tx: Tx, context: ConfirmationContext, order: Orde
 		.update(s.campaigns)
 		.set({ nextEntryNumber: sql`${s.campaigns.nextEntryNumber} + ${entryCount}` })
 		.where(eq(s.campaigns.id, campaign.id));
-	const pseudonym = holderPseudonym(context.pseudonymPepper, campaign.id, order.contactId);
+	const pseudonym = holderPseudonym(context.pseudonymPepper, campaign.id, contactId);
 	const entries = await tx
 		.insert(s.participationEntries)
 		.values(
@@ -289,7 +394,7 @@ async function allocateEntries(tx: Tx, context: ConfirmationContext, order: Orde
 				organizationId: context.organizationId,
 				campaignId: campaign.id,
 				entryNumber: first + index,
-				contactId: order.contactId,
+				contactId,
 				orderId: order.id,
 				holderPseudonym: pseudonym
 			}))

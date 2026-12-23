@@ -1,9 +1,11 @@
 <script lang="ts">
+	import { enhance } from '$app/forms';
 	import PasswordInput from '#lib/components/PasswordInput.svelte';
 	import TextArea from '#lib/components/TextArea.svelte';
 	import { dateTime } from '#lib/format.js';
 	import { platformTab, platformTabs } from '#lib/platform-tabs.js';
 	import { page } from '$app/state';
+	import { socialNetworks, type SocialNetwork } from '@sortea/domain';
 	import type { PageProps } from './$types';
 
 	type Integration = PageProps['data']['organization']['integrations'][number];
@@ -74,7 +76,8 @@
 {#snippet credentialsForm(integration: Integration)}
 	<details class="credentials">
 		<summary>Actualizar credenciales</summary>
-		<form method="POST" action="?tab=mercadopago&/credentials" class="stack" autocomplete="off">
+		<!-- Submitted in place: a refusal keeps what was typed (owner feedback 2026-11-19). -->
+		<form method="POST" action="?tab=mercadopago&/credentials" class="stack" autocomplete="off" use:enhance>
 			<input type="hidden" name="integrationId" value={integration.id} />
 			<p class="small muted">Completá solo lo que cambia: lo que dejes vacío queda como está. El access token nuevo tiene que ser de esta misma cuenta; para cobrar con otra, conectala como cuenta de respaldo.</p>
 			<div class="field">
@@ -99,11 +102,17 @@
 <!-- Connecting the first account (the principal) or the backup: Mercado Pago checks the credentials first. -->
 {#snippet connectForm(role: 'principal' | 'backup')}
 	{@const suffix = role === 'backup' ? '-backup' : ''}
-	<form method="POST" action="?tab=mercadopago&/mercadopago" class="stack" autocomplete="off">
+	<!-- A refusal keeps what was typed (owner feedback 2026-11-19): submitted in place, the browser keeps every
+	     field; without JavaScript the environment and the public key come back from the server, never the secrets. -->
+	{@const kept = form?.action === 'mercadopago' && !form.ok && 'role' in form && form.role === role ? form : null}
+	<form method="POST" action="?tab=mercadopago&/mercadopago" class="stack" autocomplete="off" use:enhance>
 		<input type="hidden" name="role" value={role} />
 		<div class="field">
 			<label for="mode{suffix}">Entorno</label>
-			<select id="mode{suffix}" name="mode"><option value="sandbox">Sandbox (pruebas)</option><option value="production">Producción</option></select>
+			<select id="mode{suffix}" name="mode">
+				<option value="sandbox" selected={kept?.mode !== 'production'}>Sandbox (pruebas)</option>
+				<option value="production" selected={kept?.mode === 'production'}>Producción</option>
+			</select>
 		</div>
 		<div class="field"><label for="accessToken{suffix}">Access token</label><PasswordInput id="accessToken{suffix}" name="accessToken" label="Access token" autocomplete="off" required /></div>
 		<div class="field">
@@ -111,7 +120,7 @@
 			<PasswordInput id="webhookSecret{suffix}" name="webhookSecret" label="Firma secreta del webhook" autocomplete="off" required describedby="webhookSecret{suffix}-hint" />
 			<p id="webhookSecret{suffix}-hint" class="muted small">{secretHint}</p>
 		</div>
-		<div class="field"><label for="publicKey{suffix}">Public key <span class="muted">(opcional)</span></label><input id="publicKey{suffix}" name="publicKey" autocomplete="off" /></div>
+		<div class="field"><label for="publicKey{suffix}">Public key <span class="muted">(opcional)</span></label><input id="publicKey{suffix}" name="publicKey" autocomplete="off" value={kept?.publicKey ?? ''} /></div>
 		<button class="button small" class:secondary={role === 'backup'}>{role === 'backup' ? 'Conectar cuenta de respaldo' : 'Conectar cuenta'}</button>
 	</form>
 {/snippet}
@@ -194,7 +203,11 @@
 		<h1>{org.name}</h1>
 		<p class="muted small">{org.slug}, comprobantes {org.orderPrefix}-…, {org.timezone}</p>
 	</div>
-	<span class="chip {suspended ? 'bad' : 'ok'}">{suspended ? 'Suspendida' : 'Activa'}</span>
+	<div class="head-actions">
+		<!-- Its orders and what their purchase context says, as aggregates (odd/tasks/checkout-insights.md S3). -->
+		<a class="button small secondary" href="/admin/plataforma/{org.id}/conversion">Conversión</a>
+		<span class="chip {suspended ? 'bad' : 'ok'}">{suspended ? 'Suspendida' : 'Activa'}</span>
+	</div>
 </header>
 {#if suspended && tab !== 'estado'}
 	<p class="notice error" role="status">Organización suspendida: su sitio muestra «Este sitio está pausado momentáneamente» y no vende. <a href="?tab=estado">Reactivarla</a></p>
@@ -371,7 +384,7 @@
 		<h3 id="social-title">Redes sociales</h3>
 		{@render message('social')}
 		<form method="POST" action="?tab=contacto&/social" class="stack" aria-labelledby="social-title">
-			{#each [['instagram', 'Instagram'], ['tiktok', 'TikTok'], ['youtube', 'YouTube'], ['facebook', 'Facebook']] as const as [key, label] (key)}
+			{#each Object.entries(socialNetworks) as [SocialNetwork, string][] as [key, label] (key)}
 				<div class="field">
 					<label for="social-{key}">{label}</label>
 					<input id="social-{key}" name={key} type="url" inputmode="url" autocomplete="off" defaultValue={org.social?.[key] ?? ''} />
@@ -530,6 +543,13 @@
 		align-items: start;
 		gap: 1rem;
 		margin: 0.75rem 0 1.5rem;
+	}
+
+	.head-actions {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.75rem;
+		align-items: center;
 	}
 
 	h1 {

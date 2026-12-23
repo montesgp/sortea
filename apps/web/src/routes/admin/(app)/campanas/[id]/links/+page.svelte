@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { trackingChannels } from '@sortea/domain';
+	import { trackingChannels, trackingDestinationLabels, trackingDestinations } from '@sortea/domain';
 	import { dateTime } from '#lib/format.js';
 	import { trackingChannelLabel } from '#lib/tracking.js';
 	import type { PageProps } from './$types';
@@ -81,9 +81,21 @@
 					</select>
 				</div>
 			</div>
-			<div class="field">
-				<label for="link-note">Nota (opcional)</label>
-				<input id="link-note" name="note" maxlength="300" placeholder="Historia del viernes" defaultValue={draft?.note ?? ''} />
+			<div class="row">
+				<div class="field">
+					<label for="link-note">Nota (opcional)</label>
+					<input id="link-note" name="note" maxlength="300" placeholder="Historia del viernes" defaultValue={draft?.note ?? ''} />
+				</div>
+				<!-- odd/tasks/sorteo-route.md S3: the home page, /enlaces or /sorteo, the short address said in videos. -->
+				<div class="field">
+					<label for="link-destination">Dónde llega</label>
+					<select id="link-destination" name="destination" aria-describedby="link-destination-help">
+						{#each trackingDestinations as destination (destination)}
+							<option value={destination} selected={(draft?.destination || 'home') === destination}>{trackingDestinationLabels[destination]}</option>
+						{/each}
+					</select>
+					<p id="link-destination-help" class="muted small">«Sorteo» lleva directo al botón para participar.</p>
+				</div>
 			</div>
 			<button class="button small">Crear link</button>
 		</form>
@@ -95,6 +107,7 @@
 <section class="panel" aria-labelledby="links-title">
 	<h2 id="links-title">Links activos</h2>
 	{@render message('archive')}
+	{@render message('destination')}
 	{#if active.length === 0}
 		<p class="muted small">Todavía no hay links para esta campaña.</p>
 	{:else}
@@ -106,15 +119,30 @@
 						<span class="chip neutral">{channelName(link.channel)}</span>
 					</div>
 					{#if link.note}<p class="muted small">{link.note}</p>{/if}
+					<p class="small">Llega a {trackingDestinationLabels[link.destination] ?? trackingDestinationLabels.home}</p>
 					<div class="copy">
 						<input readonly value={link.url} aria-label="Link de {link.name}" onfocus={(event) => event.currentTarget.select()} />
 						<button type="button" class="button small secondary" onclick={() => copy(link.id, link.url)}>{copied === link.id ? 'Copiado' : 'Copiar'}</button>
 					</div>
 					<p class="muted small">Creado el {dateTime(link.createdAt, timezone)}. Código {link.code}.</p>
-					<form method="POST" action="?/archive">
-						<input type="hidden" name="linkId" value={link.id} />
-						<button class="button small secondary">Archivar</button>
-					</form>
+					<div class="actions">
+						<!-- The code stays: an address already pasted keeps landing where it did. -->
+						<form method="POST" action="?/destination" class="destination">
+							<input type="hidden" name="linkId" value={link.id} />
+							<label class="visually-hidden" for="destination-{link.id}">Dónde llega {link.name}</label>
+							<select id="destination-{link.id}" name="destination">
+								{#each trackingDestinations as destination (destination)}
+									<option value={destination} selected={link.destination === destination}>{trackingDestinationLabels[destination]}</option>
+								{/each}
+							</select>
+							<button class="button small secondary">Cambiar destino</button>
+						</form>
+						<form method="POST" action="?/archive">
+							<input type="hidden" name="linkId" value={link.id} />
+							<button class="button small secondary">Archivar</button>
+						</form>
+					</div>
+					<p class="muted small">El destino vale para el link que copies desde ahora: uno ya pegado sigue llegando a donde llegaba y suma igual.</p>
 				</li>
 			{/each}
 		</ul>
@@ -239,5 +267,21 @@
 	.copy input {
 		flex: 1;
 		min-width: 0;
+	}
+
+	.actions,
+	.destination {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.5rem;
+		align-items: center;
+	}
+
+	.actions {
+		justify-content: space-between;
+	}
+
+	.destination select {
+		width: auto;
 	}
 </style>

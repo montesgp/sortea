@@ -55,7 +55,7 @@ describe('checkout consents for a purchase that gives chances (S3)', () => {
 		const html = page();
 		expect(html).not.toContain('name="winnerPublicity"');
 		expect(text(html)).not.toMatch(/Opcional: si gano|publicamos solo el cupón ganador/);
-		expect(text(html)).toContain('Si ganás, publicamos tu nombre, tu apellido y tu ciudad; nunca tu documento, tu domicilio, tu email ni tu teléfono.');
+		expect(text(html)).toContain('Si ganás, publicamos tu nombre y tu apellido; nunca tu ciudad, tu documento, tu domicilio, tu email ni tu teléfono.');
 		// The adult declaration is still asked.
 		expect(html).toContain('name="adultDeclaration"');
 	});

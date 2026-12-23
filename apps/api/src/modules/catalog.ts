@@ -38,6 +38,16 @@ export async function loadCatalogEntries(executor: Executor, variantIds: readonl
 	);
 }
 
+/** The image (as stored) and description of products, which the checkout sends Mercado Pago (odd/tasks/checkout-insights.md L11). */
+export async function loadProductDetails(executor: Executor, productIds: readonly string[]): Promise<Map<string, { imageUrl: string | null; description: string }>> {
+	if (productIds.length === 0) return new Map();
+	const rows = await executor
+		.select({ id: s.products.id, imageUrl: s.products.imageUrl, description: s.products.description })
+		.from(s.products)
+		.where(inArray(s.products.id, [...new Set(productIds)]));
+	return new Map(rows.map((row) => [row.id, { imageUrl: row.imageUrl, description: row.description }]));
+}
+
 /** Public catalog: active products with their variants and upsell offers. */
 export async function listPublicCatalog(executor: Executor) {
 	const rows = await executor

@@ -10,6 +10,7 @@
 	import ChancesBadge from '#lib/components/ChancesBadge.svelte';
 	import DocumentChecks from '#lib/components/DocumentChecks.svelte';
 	import LegalLink from '#lib/components/legal/LegalLink.svelte';
+	import PurchaseContextFields from '#lib/components/PurchaseContextFields.svelte';
 	import { emailCheck, emailSuggestion, emailValid } from '#lib/email-check.js';
 	import { money } from '#lib/format.js';
 	import { countryGroups, OTHER_PROVINCE, resolveProvince, SHIPPING_ONLY_HOME, type SubdivisionOption } from '#lib/location.js';
@@ -370,7 +371,7 @@
 			<div class="actions">
 				<a class="button" href="/tienda">Seguir comprando</a>
 				{#if closed.reference}
-					<a class="button secondary" href="/checkout/resultado?ref={encodeURIComponent(closed.reference)}">Ver el estado de tu compra</a>
+					<a class="button secondary" href="/checkout/resultado?ref={encodeURIComponent(closed.reference)}&consulta=1">Ver el estado de tu compra</a>
 				{:else if closed.reason === 'done'}
 					<a class="button secondary" href="/consulta">Consultar mis compras</a>
 				{/if}
@@ -381,6 +382,8 @@
 	{#if quote}
 		<div class="layout">
 			<form method="POST" novalidate bind:this={formElement} onsubmit={onSubmit} oninput={(event) => (onEdit(event), (erased = false), keepDraft())} onchange={() => keepDraft()}>
+				<!-- How the buyer reached the payment (odd/tasks/checkout-insights.md S2). -->
+				<PurchaseContextFields />
 				{#if stepped}
 					<div class="progress">
 						<p class="step-count" aria-hidden="true">Paso {step} de 2</p>
@@ -583,7 +586,7 @@
 							</label>
 							{#if errors.adultDeclaration}<p class="error" id="adultDeclaration-error">{errors.adultDeclaration}</p>{/if}
 							<!-- Owner feedback 2026-11-14 S3: winners are always published by name and city; there is nothing to choose. -->
-							<p class="muted small">Si ganás, publicamos tu nombre, tu apellido y tu ciudad; nunca tu documento, tu domicilio, tu email ni tu teléfono.</p>
+							<p class="muted small">Si ganás, publicamos tu nombre y tu apellido; nunca tu ciudad, tu documento, tu domicilio, tu email ni tu teléfono.</p>
 						{/if}
 					</fieldset>
 

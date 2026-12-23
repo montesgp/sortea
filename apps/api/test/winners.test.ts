@@ -17,8 +17,9 @@ import {
 /**
  * The public winners table (S5; owner-feedback-2026-11-14 S3): coupon per
  * prize unit once its round's results are published, and always the winner's
- * name, city and chances. Never document, email, phone or address. Checkout no
- * longer asks whether to publish the winner's name.
+ * name and chances. Never the city (direct-raffle-checkout S25), document,
+ * email, phone or address. Checkout no longer asks whether to publish the
+ * winner's name.
  */
 let ctx: TestContext;
 let tenant: TenantFixture;
@@ -30,7 +31,7 @@ interface Unit {
 	source: 'app_draw' | 'quiniela' | 'manual';
 	entryNumber: number;
 	delivered: boolean;
-	identity: { name: string; city: string | null; chances: number };
+	identity: { name: string; chances: number };
 }
 interface WinnersPrize {
 	position: number;
@@ -50,8 +51,8 @@ const buyer = (document: string, firstName: string, city: string) => ({
 	province: 'Neuquén',
 	city
 });
-// Never on the public page, for any winner.
-const forbiddenData = /31\.?000\.?00|@example\.com|5555|Neuquén|documentNumber|"email"|"phone"|"address"|street/;
+// Never on the public page, for any winner: the buyers' cities neither (S25).
+const forbiddenData = /31\.?000\.?00|@example\.com|5555|Neuquén|Zapala|Chos Malal|Aluminé|"city"|documentNumber|"email"|"phone"|"address"|street/;
 
 async function paidOrder(overrides: Record<string, unknown>) {
 	ctx.clock.now = new Date(ctx.clock.now.getTime() + 60_000);
@@ -171,7 +172,7 @@ describe('public winners table (S5, S3)', () => {
 		expect((await event('result_published', 'Resultados publicados')).statusCode).toBe(200);
 	});
 
-	it('shows the coupon, name, city and chances of every winner, whatever the old consent rows say', async () => {
+	it('shows the coupon, name and chances of every winner, never the city, whatever the old consent rows say', async () => {
 		const { body, winners } = await campaignPage();
 		expect(winners).not.toBeNull();
 		const [anaCoupon] = await entriesOf(orders.ana.reference);
@@ -183,14 +184,14 @@ describe('public winners table (S5, S3)', () => {
 			['$100.000', 10, 0, 2],
 			['Kit', 5, 0, 0]
 		]);
-		// Full name, city and every chance bought in the campaign (2 + 1).
-		expect(winners![0]!.units).toEqual([{ slot: 1, round: 1, role: 'winner', source: 'manual', entryNumber: anaCoupon, delivered: false, identity: { name: 'Ana Ganadora', city: 'Zapala', chances: 3 } }]);
+		// Full name and every chance bought in the campaign (2 + 1).
+		expect(winners![0]!.units).toEqual([{ slot: 1, round: 1, role: 'winner', source: 'manual', entryNumber: anaCoupon, delivered: false, identity: { name: 'Ana Ganadora', chances: 3 } }]);
 		expect(winners![1]!.units).toEqual([
-			{ slot: 1, round: 1, role: 'winner', source: 'manual', entryNumber: bertaCoupon, delivered: false, identity: { name: 'Berta Ganadora', city: 'Chos Malal', chances: 2 } },
-			{ slot: 2, round: 1, role: 'winner', source: 'manual', entryNumber: fedeCoupon, delivered: false, identity: { name: 'Fede Ganadora', city: 'Aluminé', chances: 2 } }
+			{ slot: 1, round: 1, role: 'winner', source: 'manual', entryNumber: bertaCoupon, delivered: false, identity: { name: 'Berta Ganadora', chances: 2 } },
+			{ slot: 2, round: 1, role: 'winner', source: 'manual', entryNumber: fedeCoupon, delivered: false, identity: { name: 'Fede Ganadora', chances: 2 } }
 		]);
-		// The identity carries exactly these keys: never document, email, phone or address.
-		for (const unit of winners!.flatMap((prize) => prize.units)) expect(Object.keys(unit.identity).sort()).toEqual(['chances', 'city', 'name']);
+		// The identity carries exactly these keys: never city, document, email, phone or address.
+		for (const unit of winners!.flatMap((prize) => prize.units)) expect(Object.keys(unit.identity).sort()).toEqual(['chances', 'name']);
 		expect(body).not.toMatch(forbiddenData);
 	});
 
@@ -214,7 +215,7 @@ describe('public winners table (S5, S3)', () => {
 
 		const { body, winners } = await campaignPage();
 		expect(winners![0]).toMatchObject({ delivered: 1, units: [{ entryNumber: anaCoupon, delivered: true, identity: { name: 'Ana Ganadora' } }] });
-		expect(winners![1]!.units[0]).toEqual({ slot: 1, round: 1, role: 'alternate', source: 'manual', entryNumber: bertaAlternate, delivered: false, identity: { name: 'Berta Ganadora', city: 'Chos Malal', chances: 2 } });
+		expect(winners![1]!.units[0]).toEqual({ slot: 1, round: 1, role: 'alternate', source: 'manual', entryNumber: bertaAlternate, delivered: false, identity: { name: 'Berta Ganadora', chances: 2 } });
 		expect(body).not.toMatch(forbiddenData);
 	});
 });
@@ -238,5 +239,17 @@ describe('the panel after S3', () => {
 		expect(json).not.toHaveProperty('winnerPublicity');
 		expect(json.consents).toContainEqual(expect.objectContaining({ purpose: 'winner_publicity', granted: false }));
 		expect(detail.body).toMatch(/31\.?000\.?002/);
+	});
+
+	it('keeps the winner location on the awards board for orders.pii, province only otherwise (S25)', async () => {
+		type Board = { prizes: { kind: string; slots: { slot: number; awards: { role: string; holder: { location: string | null } | null }[] }[] }[] };
+		const holderAs = async (auth: Record<string, string>) => {
+			const response = await ctx.app.inject({ method: 'GET', url: `/admin/campaigns/${tenant.campaignId}/awards`, headers: auth });
+			expect(response.statusCode, response.body).toBe(200);
+			const board = response.json() as Board;
+			return board.prizes.find((prize) => prize.kind === 'vehicle')!.slots[0]!.awards.find((award) => award.role === 'winner')!.holder!;
+		};
+		expect((await holderAs(await adminHeaders(ctx, tenant))).location).toBe('Zapala, Neuquén');
+		expect((await holderAs(await adminHeaders(ctx, tenant, tenant.operatorId))).location).toBe('Neuquén');
 	});
 });

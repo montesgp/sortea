@@ -62,15 +62,23 @@ export interface MigrationPlan {
  * Applies the pending migrations under a session advisory lock. `beforeMigrate`
  * runs while the lock is held and only when something is pending, so the
  * pre-migration backup of a release sees the schema it is about to change;
- * if it throws, nothing is migrated.
+ * if it throws, nothing is migrated. `onNotice` gets what a migration says
+ * (`RAISE NOTICE`, such as 0039's counts), without the server's own notices
+ * ("already exists, skipping", "does not exist, skipping", role grants).
  */
 export async function runMigrations(
 	url: string,
-	options: { beforeMigrate?: (plan: MigrationPlan) => Promise<void>; migrationsFolder?: string } = {}
+	options: { beforeMigrate?: (plan: MigrationPlan) => Promise<void>; migrationsFolder?: string; onNotice?: (message: string) => void } = {}
 ): Promise<string[]> {
 	const folder = options.migrationsFolder ?? migrationsFolder;
 	// One connection: the lock, the check and Drizzle's statements share the session.
-	const sql = postgres(url, { max: 1, onnotice: () => {} });
+	const sql = postgres(url, {
+		max: 1,
+		onnotice: (notice) => {
+			// What a migration raises has a PL/pgSQL context ending "at RAISE"; the server's own notices do not.
+			if (/\bat RAISE$/m.test(String(notice.where ?? ''))) options.onNotice?.(String(notice.message));
+		}
+	});
 	try {
 		await sql`select pg_advisory_lock(${MIGRATION_LOCK})`;
 		const pending = pendingMigrations(readJournal(folder), await lastAppliedAt(sql));

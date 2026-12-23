@@ -15,6 +15,8 @@ export interface Tenant {
 	readonly orderPrefix: string;
 	readonly settings: OrganizationSettings;
 	readonly primaryHostname: string | null;
+	/** Every domain of the organization, normalized as stored. */
+	readonly hostnames: readonly string[];
 	readonly themeOverrides: ThemeOverrides;
 }
 
@@ -48,6 +50,7 @@ export function createTenantResolver(db: DatabaseHandle, ttlMs = 30_000) {
 				orderPrefix: row.org.orderPrefix,
 				settings: row.org.settings,
 				primaryHostname: domains.find((domain) => domain.isPrimary)?.hostname ?? null,
+				hostnames: domains.map((domain) => domain.hostname),
 				themeOverrides: theme?.tokens ?? {}
 			};
 		});
@@ -96,12 +99,29 @@ export async function resolveTenant(request: FastifyRequest): Promise<Tenant> {
 
 /** Public origin for links in emails and payment redirects. */
 export function tenantOrigin(tenant: Tenant, fallback: string): string {
-	if (!tenant.primaryHostname || ['localhost', '127.0.0.1'].includes(tenant.primaryHostname) || tenant.primaryHostname.endsWith('.localhost')) {
+	if (!tenant.primaryHostname || isLocalHostname(tenant.primaryHostname)) {
 		const url = new URL(fallback);
 		if (tenant.primaryHostname?.endsWith('.localhost')) url.hostname = tenant.primaryHostname;
 		return url.origin;
 	}
 	return `https://${tenant.primaryHostname}`;
+}
+
+/**
+ * Public origin of the host this request came through, for the payment return: the receipt cookie
+ * belongs to that host (odd/tasks/direct-raffle-checkout.md S17). Only a domain of this organization
+ * qualifies, the same `x-tenant-host` the tenant was resolved from; anything else, or a local host,
+ * gets `tenantOrigin`.
+ */
+export function requestOrigin(request: FastifyRequest, tenant: Tenant, fallback: string): string {
+	const host = request.headers['x-tenant-host'];
+	const hostname = typeof host === 'string' ? normalizeHostname(host) : '';
+	if (!tenant.hostnames.includes(hostname) || isLocalHostname(hostname)) return tenantOrigin(tenant, fallback);
+	return `https://${hostname}`;
+}
+
+function isLocalHostname(hostname: string): boolean {
+	return ['localhost', '127.0.0.1'].includes(hostname) || hostname.endsWith('.localhost');
 }
 
 export function resolvedTheme(tenant: Tenant) {

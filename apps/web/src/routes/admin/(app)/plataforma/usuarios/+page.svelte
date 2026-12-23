@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { dateTime } from '#lib/format.js';
+	import SuccessNotice from '#lib/components/SuccessNotice.svelte';
 	import type { PageProps } from './$types';
 
 	let { data, form }: PageProps = $props();
@@ -62,11 +63,11 @@
 	<h2 id="create-title">Nuevo usuario</h2>
 	{#if createError}<p class="notice error" role="alert">{createError.message}</p>{/if}
 	{#if created}
-		<div class="notice ok" role="status">
+		<SuccessNotice>
 			<p>Creamos la cuenta de {created.alias ? `${created.alias} (${created.email})` : created.email}.</p>
 			<p>Contraseña temporal (se muestra una sola vez): <span class="hash">{created.temporaryPassword}</span></p>
 			<p class="small">Pasásela por un canal privado. Al ingresar, el panel le pide elegir una propia. Para que sea dueña de una organización nueva, escribí su email al crear la organización.</p>
-		</div>
+		</SuccessNotice>
 	{/if}
 	<form method="POST" action="?/create" class="create-form">
 		<div class="field email-field">

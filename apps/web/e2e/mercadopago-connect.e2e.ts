@@ -131,6 +131,9 @@ test('connect checks the credentials in one step, shows the webhook URL and disc
 	await connect(page, 'APP_USR-1234567890-refused-locally');
 	await expect(panel(page).getByRole('alert')).toHaveText('Mercado Pago rechazó las credenciales (HTTP 401). Revisá el access token y el entorno elegido.');
 	await expect(panel(page).getByText('Sin credenciales: esta organización todavía no puede cobrar.')).toBeVisible();
+	// ...and keep what was typed, so nothing has to be loaded again (owner feedback 2026-11-19).
+	await expect(panel(page).getByLabel('Access token', { exact: true })).toHaveValue('APP_USR-1234567890-refused-locally');
+	await expect(panel(page).getByLabel('Firma secreta del webhook', { exact: true })).toHaveValue('whsec-e2e-0123456789abcdef');
 
 	await connect(page, `TEST-e2e-${Date.now()}-connect`);
 	await expect(panel(page).getByRole('status')).toHaveText('Cuenta conectada: Mercado Pago confirmó las credenciales y ya se puede cobrar.');
@@ -237,20 +240,25 @@ test('updating credentials keeps the account, refuses a token pasted as the secr
 
 	// An access token pasted where the webhook secret goes is refused before anything is stored.
 	await activeGroup.getByText('Actualizar credenciales', { exact: true }).click();
-	await activeGroup.getByLabel('Firma secreta del webhook nueva').fill(`TEST-e2e-${Date.now()}-pasted`);
+	const pasted = `TEST-e2e-${Date.now()}-pasted`;
+	await activeGroup.getByLabel('Firma secreta del webhook nueva').fill(pasted);
 	await activeGroup.getByRole('button', { name: 'Guardar credenciales' }).click();
 	await expect(panel(page).getByRole('alert')).toHaveText(
 		'Eso es un access token, no la firma secreta del webhook. Copiala en Mercado Pago: tu aplicación → Configuración de webhooks → Firma secreta.'
 	);
+	// A refusal keeps the form open with what was typed (owner feedback 2026-11-19).
+	await expect(activeGroup.getByLabel('Firma secreta del webhook nueva')).toHaveValue(pasted);
+	await activeGroup.getByLabel('Firma secreta del webhook nueva').fill('');
 
 	// The simulator derives the merchant from the token, so a new token is another merchant: that is a switch.
-	await activeGroup.getByText('Actualizar credenciales', { exact: true }).click();
-	await activeGroup.getByLabel('Access token nuevo').fill(`TEST-e2e-${Date.now()}-other`);
+	const other = `TEST-e2e-${Date.now()}-other`;
+	await activeGroup.getByLabel('Access token nuevo').fill(other);
 	await activeGroup.getByRole('button', { name: 'Guardar credenciales' }).click();
 	await expect(panel(page).getByRole('alert')).toContainText('El access token nuevo es de otra cuenta de Mercado Pago');
 	await expect(panel(page).getByRole('alert')).toContainText('«Usar como principal»');
+	await expect(activeGroup.getByLabel('Access token nuevo')).toHaveValue(other);
+	await activeGroup.getByLabel('Access token nuevo').fill('');
 
-	await activeGroup.getByText('Actualizar credenciales', { exact: true }).click();
 	await activeGroup.getByLabel('Firma secreta del webhook nueva').fill('whsec-e2e-renewed-0123456789');
 	await activeGroup.getByRole('button', { name: 'Guardar credenciales' }).click();
 	await expect(panel(page).getByRole('status')).toContainText('Credenciales actualizadas.');

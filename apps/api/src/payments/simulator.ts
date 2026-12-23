@@ -1,5 +1,5 @@
 import { sha256Hex } from '@sortea/domain/server';
-import type { PaymentProvider, ProviderCheckoutRequest, ProviderCredentials, ProviderPayment } from './provider';
+import type { PaymentProvider, ProviderCheckoutRequest, ProviderCredentials, ProviderPayer, ProviderPayment } from './provider';
 import { ProviderError } from './provider';
 
 /**
@@ -9,8 +9,8 @@ import { ProviderError } from './provider';
  * through the same code as production. Refused in production by configuration.
  *
  * Like the adapter, an order that took money reports the fees, net and release
- * date its payment would (`simulatedMoney`), and its id doubles as the payment
- * id the platform stores.
+ * date its payment would (`simulatedMoney`), who paid (`simulatedPayer`) and its
+ * operation number (`simulatedOperationId`), and its id doubles as the payment id the platform stores.
  */
 export interface SimulatedOrder {
 	readonly id: string;
@@ -23,15 +23,19 @@ export interface SimulatedOrder {
 
 export interface PaymentSimulator extends PaymentProvider {
 	readonly orders: Map<string, SimulatedOrder>;
-	/** A payment attempt on the order: approved (`processed`), rejected (`failed`) or pending (`processing`). */
-	pay(orderId: string, outcome: 'approved' | 'rejected' | 'in_process'): ProviderPayment;
+	/**
+	 * A payment attempt on the order: approved (`processed`), rejected (`failed`) or pending (`processing`).
+	 * An approved one reports `payer`, by default a plausible one (`simulatedPayer`); null plays a failed
+	 * payment read, whose payer is unknown (odd/tasks/direct-raffle-checkout.md L6).
+	 */
+	pay(orderId: string, outcome: 'approved' | 'rejected' | 'in_process', payer?: ProviderPayer | null): ProviderPayment;
 	setStatus(orderId: string, status: 'refunded' | 'charged_back' | 'approved'): ProviderPayment;
 	/** Returns part of a processed order; it stays `processed`, like Mercado Pago. */
 	refundPartially(orderId: string, amountMinor: number): ProviderPayment;
 	/** Changes what the provider reports, to rehearse discrepancies. Test and demo use only. */
 	tamper(
 		orderId: string,
-		changes: Partial<Pick<ProviderPayment, 'amountMinor' | 'currency' | 'collectorId' | 'feeMinor' | 'netMinor' | 'releaseDate' | 'releaseStatus'>>
+		changes: Partial<Pick<ProviderPayment, 'amountMinor' | 'currency' | 'collectorId' | 'feeMinor' | 'netMinor' | 'releaseDate' | 'releaseStatus' | 'payer' | 'operationId'>>
 	): ProviderPayment;
 }
 
@@ -42,6 +46,40 @@ export const SIMULATED_FEE_BASIS_POINTS = 629;
 export function simulatedMoney(amountMinor: number, approvedAt: Date): Pick<ProviderPayment, 'feeMinor' | 'netMinor' | 'releaseDate' | 'releaseStatus'> {
 	const feeMinor = Math.round((amountMinor * SIMULATED_FEE_BASIS_POINTS) / 10_000);
 	return { feeMinor, netMinor: amountMinor - feeMinor, releaseDate: approvedAt, releaseStatus: 'released' };
+}
+
+/**
+ * How a simulated payment reports the payer of a direct-link order (odd/tasks/order-buyer-data.md S1, L2): with
+ * a name (`payer`), with a phone too (`with_phone`), or with no name but the card holder's, as Mercado Pago
+ * often does (`card_holder`, and `card_holder_with_phone`).
+ */
+export type SimulatedPayerKind = 'payer' | 'with_phone' | 'card_holder' | 'card_holder_with_phone';
+
+/** The phone a simulated payer reports, as the adapter writes Mercado Pago's area code and number. */
+export const SIMULATED_PHONE = '11 23456789';
+
+/**
+ * Who a simulated payment says paid: the buyer the order was created with, or for a direct-link order
+ * (no payer sent, odd/tasks/direct-raffle-checkout.md S1) a test buyer with a DNI and an email, the
+ * same for the same order, reported as `kind` says.
+ */
+export function simulatedPayer(order: Pick<SimulatedOrder, 'id' | 'request'>, kind: SimulatedPayerKind = 'payer'): ProviderPayer {
+	const digits = BigInt(`0x${sha256Hex(order.id).slice(0, 15)}`).toString().padStart(18, '0');
+	const id = digits.slice(0, 10).replace(/^0/, '1');
+	const { payer } = order.request;
+	const phone = kind === 'with_phone' || kind === 'card_holder_with_phone' ? SIMULATED_PHONE : null;
+	if (payer) {
+		return { id, email: payer.email, firstName: payer.firstName, lastName: payer.lastName, nameSource: 'payer', phone, identification: { type: payer.documentType, number: payer.documentNumber } };
+	}
+	const name = kind === 'card_holder' || kind === 'card_holder_with_phone'
+		? ({ firstName: 'COMPRADOR DE PRUEBA', lastName: '', nameSource: 'card' } as const)
+		: ({ firstName: 'Comprador', lastName: 'De Prueba', nameSource: 'payer' } as const);
+	return { id, email: `test_user_${id}@testuser.com`, ...name, phone, identification: { type: 'DNI', number: `3${digits.slice(10, 17)}` } };
+}
+
+/** The operation number of a simulated payment: eleven digits, like Mercado Pago's, the same for the same order. */
+export function simulatedOperationId(orderId: string): string {
+	return `1${BigInt(`0x${sha256Hex(`operation:${orderId}`).slice(0, 12)}`).toString().padStart(15, '0').slice(-10)}`;
 }
 
 /** Deterministic merchant id for a simulated account; the seed uses the same formula. */
@@ -99,7 +137,9 @@ export function createPaymentSimulator(options: { webOrigin: string; now?: () =>
 						releaseDate: null,
 						releaseStatus: null,
 						updatedAt: at,
-						attempts: 0
+						attempts: 0,
+						operationId: null,
+						payer: null
 					}
 				});
 			}
@@ -129,21 +169,36 @@ export function createPaymentSimulator(options: { webOrigin: string; now?: () =>
 			return { collectorId: simulatorCollectorId(credentials.accessToken), nickname: 'SIMULADOR', testUser: true, simulator: true };
 		},
 
-		pay(orderId, outcome) {
+		pay(orderId, outcome, payer) {
+			const order = orders.get(orderId);
 			return update(orderId, (facts) => {
 				if (outcome !== 'approved') return { ...outcomes[outcome], attempts: facts.attempts + 1 };
 				const approvedAt = now();
-				return { ...outcomes.approved, approvedAt, ...simulatedMoney(facts.amountMinor, approvedAt), attempts: facts.attempts + 1 };
+				return {
+					...outcomes.approved,
+					approvedAt,
+					...simulatedMoney(facts.amountMinor, approvedAt),
+					attempts: facts.attempts + 1,
+					operationId: simulatedOperationId(orderId),
+					payer: payer === undefined ? simulatedPayer(order!) : payer
+				};
 			});
 		},
 
 		setStatus(orderId, status) {
+			const order = orders.get(orderId);
 			return update(orderId, (facts) => {
 				if (status === 'refunded') return { status, statusDetail: 'refunded', refundedMinor: facts.amountMinor };
 				if (status === 'charged_back') return { status, statusDetail: 'settled' };
 				const approvedAt = facts.approvedAt ?? now();
-				// Approved again, it keeps the money it reported; refunds and chargebacks keep it too.
-				return { ...outcomes.approved, approvedAt, ...(facts.feeMinor === null ? simulatedMoney(facts.amountMinor, approvedAt) : {}) };
+				// Approved again, it keeps the money and payer it reported; refunds and chargebacks keep them too.
+				return {
+					...outcomes.approved,
+					approvedAt,
+					...(facts.feeMinor === null ? simulatedMoney(facts.amountMinor, approvedAt) : {}),
+					operationId: facts.operationId ?? simulatedOperationId(orderId),
+					payer: facts.payer ?? simulatedPayer(order!)
+				};
 			});
 		},
 

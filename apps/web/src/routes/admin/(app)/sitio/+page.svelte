@@ -1,8 +1,9 @@
 <script lang="ts">
 	import FileInput from '#lib/components/FileInput.svelte';
+	import LinkOrderList from '#lib/components/LinkOrderList.svelte';
 	import TextArea from '#lib/components/TextArea.svelte';
 	import { page } from '$app/state';
-	import type { CmsBlockKey } from '@sortea/domain';
+	import { linkChannelOrder, type CmsBlockKey, type LinkChannel } from '@sortea/domain';
 	import { editableGalleryRows, editableRows, faqOrder, homeProductPicker, nextFaqOrder, type GalleryRow, type Row } from '#lib/cms-form.js';
 	import { dateTime } from '#lib/format.js';
 	import type { PageProps } from './$types';
@@ -16,6 +17,7 @@
 		{ id: 'seo', label: 'Buscadores y redes' },
 		{ id: 'aviso', label: 'Aviso' },
 		{ id: 'restauraciones', label: 'Restauraciones' },
+		{ id: 'enlaces', label: 'Página de enlaces' },
 		{ id: 'legales', label: 'Legales' },
 		{ id: 'preguntas', label: 'Preguntas frecuentes' },
 		{ id: 'imagenes', label: 'Imágenes y videos' }
@@ -82,7 +84,7 @@
 	</div>
 {/snippet}
 
-{#snippet imageField(name: string, label: string, value: unknown)}
+{#snippet imageField(name: string, label: string, value: unknown, hint?: string)}
 	{@const current = str(value)}
 	{@const url = current ? preview(current) : null}
 	<div class="field">
@@ -95,6 +97,7 @@
 			{/each}
 		</select>
 		{#if url}<img class="thumb" src={url} alt="" />{/if}
+		{#if hint}<span class="hint">{hint}</span>{/if}
 		<span class="hint">Subí imágenes nuevas en la pestaña <a href="?tab=imagenes">Imágenes</a>.</span>
 	</div>
 {/snippet}
@@ -234,6 +237,7 @@
 				{@render textField('logoAlt', 'Nombre para lectores de pantalla', content.logoAlt, { required: true, max: 120 })}
 			</div>
 			{@render textField('tagline', 'Bajada', content.tagline, { required: true, max: 160, hint: 'Aparece en el pie y en el título de la pestaña.' })}
+			{@render textField('linksSubtitle', 'Subtítulo de la página de enlaces', content.linksSubtitle, { max: 160, hint: 'Aparece debajo del nombre en /enlaces. Sin completar, se usa la bajada.' })}
 			{@render blockActions('brand')}
 		</form>
 		{@render history('brand')}
@@ -362,6 +366,68 @@
 			{@render blockActions('gallery')}
 		</form>
 		{@render history('gallery')}
+	</section>
+{:else if tab === 'enlaces'}
+	{@const content = values('links')}
+	<!-- odd/tasks/link-page.md S7, S8: the raffle is featured until the owner chooses otherwise (null is "Ninguno"). -->
+	{@const featured = content.featured === undefined ? 'raffle' : content.featured}
+	<!-- odd/tasks/direct-raffle-checkout.md S3, S10: the shop unless the owner chose the direct payment; read as typed, so a refused choice stays. -->
+	{@const raffle = (content.raffleCheckout ?? {}) as { mode?: unknown; variantId?: unknown; via?: unknown }}
+	<!-- odd/tasks/enlaces-via-sorteo.md S1: the direct payment through /sorteo is its own choice. -->
+	{@const raffleViaSorteo = raffle.mode === 'direct' && raffle.via === 'sorteo'}
+	{@const raffleDirect = raffle.mode === 'direct' && !raffleViaSorteo}
+	{@const raffleVariant = str(raffle.variantId)}
+	{@const rejected = feedback('links')}
+	{@const raffleIssue = rejected && !rejected.ok && 'issue' in rejected && rejected.issue?.path.startsWith('raffleCheckout') ? rejected.issue.message : null}
+	<section class="panel" aria-labelledby="links-title">
+		<h2 id="links-title">Página de enlaces</h2>
+		<p class="muted small">
+			El orden de los botones en <a href="/enlaces" target="_blank" rel="noopener">/enlaces</a> y cuál va destacado arriba de todo. Cada canal se muestra solo si está cargado (las redes y el contacto, en
+			Configuración).
+		</p>
+		{@render status('links')}
+		{@render message('links')}
+		<form method="POST" action="?tab=enlaces&/save" class="stack">
+			<!-- S10: drag and drop and "Subir"/"Bajar" with JavaScript, the numbers without it. -->
+			<LinkOrderList order={linkChannelOrder(content.order as unknown[] | undefined)} featured={featured as LinkChannel | null} />
+			<label class="check"><input type="radio" name="featured" value="" checked={featured === null} /> Ninguno</label>
+			{@render textField('badge', 'Etiqueta del destacado', content.badge, {
+				max: 40,
+				hint: 'Texto corto arriba del destacado, por ejemplo «Sorteo en curso». No afirmes datos que no medimos, como «el más usado».'
+			})}
+			<fieldset class="raffle-checkout">
+				<legend>Destino del link del sorteo</legend>
+				<label class="check"><input type="radio" name="raffleCheckoutMode" value="shop" checked={!raffleDirect && !raffleViaSorteo} /> Tienda</label>
+				<label class="check"><input type="radio" name="raffleCheckoutMode" value="direct" checked={raffleDirect} /> Pago directo en Mercado Pago</label>
+				<label class="check"><input type="radio" name="raffleCheckoutMode" value="sorteo" checked={raffleViaSorteo} /> Elegir chances en /sorteo y pagar en Mercado Pago</label>
+				<div class="field">
+					<label for="raffle-variant">Producto del pago directo</label>
+					<select id="raffle-variant" name="raffleVariantId" aria-describedby="raffle-variant-hint{raffleIssue ? ' raffle-variant-error' : ''}" aria-invalid={raffleIssue ? 'true' : undefined}>
+						<option value="">Elegí un producto</option>
+						<!-- Without the list, the stored product stays chosen so saving the rest does not clear it. -->
+						{#if !data.directProducts && raffleVariant}<option value={raffleVariant} selected>Producto guardado</option>{/if}
+						{#each data.directProducts ?? [] as product (product.variantId)}
+							<option value={product.variantId} selected={product.variantId === raffleVariant}>{product.label}</option>
+						{/each}
+					</select>
+					<span class="hint" id="raffle-variant-hint">Quien toca el botón va directo a pagar en Mercado Pago, sin carrito ni formulario: sus datos llegan con el pago.</span>
+					<span class="hint">Con «Elegir chances en /sorteo», el botón lleva a /sorteo, donde se eligen las chances y se paga igual en Mercado Pago; este producto es la opción elegida de entrada en /sorteo y sigue guardado para volver al pago directo.</span>
+					{#if !data.directProducts}<span class="hint">No pudimos cargar los productos. Probá recargar la página.</span>{/if}
+					{#if raffleIssue}<p class="error" id="raffle-variant-error">{raffleIssue}</p>{/if}
+				</div>
+			</fieldset>
+			<!-- odd/tasks/checkout-loader.md S2: what the buyer sees while Mercado Pago opens; content saved before it is "Simple". -->
+			<fieldset class="loader-setting" aria-describedby="checkout-loader-hint">
+				<legend>Animación al ir al pago</legend>
+				<label class="check"><input type="radio" name="checkoutLoader" value="simple" checked={content.checkoutLoader !== 'engine'} /> Simple</label>
+				<label class="check"><input type="radio" name="checkoutLoader" value="engine" checked={content.checkoutLoader === 'engine'} /> Motor (pistones y combustible)</label>
+				<span class="hint" id="checkout-loader-hint">Se ve con el pago directo, mientras se abre Mercado Pago.</span>
+			</fieldset>
+			<!-- S9: without it, a shared /enlaces link shows the image of "Buscadores y redes". -->
+			{@render imageField('image', 'Imagen al compartir', content.image, 'Lo que muestran WhatsApp, Facebook y otras redes al compartir /enlaces. 1200 × 630 px.')}
+			{@render blockActions('links')}
+		</form>
+		{@render history('links')}
 	</section>
 {:else if tab === 'legales'}
 	{#each [{ key: 'legal.terms' as const, title: 'Términos y condiciones', accepted: data.legal.termsVersion }, { key: 'legal.privacy' as const, title: 'Privacidad', accepted: data.legal.privacyVersion }] as doc (doc.key)}
@@ -505,6 +571,28 @@
 	.home-products legend {
 		padding-inline: 0.4rem;
 		font-weight: 600;
+	}
+
+	/* The raffle link destination: the two choices, then the product of the direct payment. */
+	.raffle-checkout,
+	.loader-setting {
+		display: grid;
+		gap: 0.5rem;
+		margin: 0;
+		padding: 1rem;
+		border: 1px solid var(--border);
+		border-radius: var(--radius-sm);
+	}
+
+	.raffle-checkout legend,
+	.loader-setting legend {
+		padding-inline: 0.4rem;
+		font-weight: 600;
+	}
+
+	/* The animation only matters with the direct payment; without :has() it simply stays visible. */
+	form:has(input[name='raffleCheckoutMode'][value='shop']:checked) .loader-setting {
+		display: none;
 	}
 
 	.head {

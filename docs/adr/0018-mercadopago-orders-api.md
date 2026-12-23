@@ -127,3 +127,15 @@ A sandbox order with no payer, paid in a private window as a guest with a test c
 - The provider export lists orders created in the period, since the search filters by creation date only.
 - A lost refund or chargeback of an approved order within the horizon is typically found within about `ceil(approved / 200)` runs instead of the next run, and a lost late approval within about `ceil(unpaid in 7 days / 100)` runs (longer when many orders enter or leave the lists between runs, see Reconciliation).
 - Payments stored before the Orders API hold numeric Payments API ids (and their orders a preference id). Production has none; local and staging do. Reconciliation keeps them as history: it never re-reads them by id, because `GET /v1/orders/{id}` would answer 404 and raise false `payment_missing_at_provider` items that "apply provider state" cannot resolve, and the order search never returns them. A run closes any open `payment_missing_at_provider` item of such an id as cleared, with a note saying so. Other open items of those ids stay for a person to accept.
+
+## Addendum 2026-11-29: product details in the items
+
+Odd/tasks/checkout-insights.md L11: the owner asked whether Checkout Pro can show the product instead of only its title. Every product item of the order (cart, direct link and chance selection alike) now also carries, when known:
+
+| Field | Value |
+| --- | --- |
+| `picture_url` | the product image (`products.image_url`) as an absolute address: a site path on the host the return URLs use, a media reference through the media resolver, or the stored https address. Sent only when it is https on a domain name; http, local names (`localhost`, `.local`, `.internal`) and IP literals are dropped |
+| `description` | the product description on one line, trimmed and cut to 256 characters (an ellipsis marks the cut); not sent when blank |
+| `category_id` | `virtual_goods` for a digital product, `others` for a physical one |
+
+The delivery fee item (`delivery`, «Envío») carries none of them. Each field is optional: a product without image or description creates the order exactly as before, and nothing new can make the creation fail. Mercado Pago documents these fields as item data that can improve approval; Checkout Pro decides whether and where to draw the image, so a missing thumbnail on its page is not an error of the platform. The local simulator takes the same request.

@@ -27,7 +27,7 @@ describe('pnpm client:load arguments', () => {
 	it('takes --catalog only together with --update', () => {
 		expect(parseClientLoadArgs(['acme', '--update', '--catalog'])).toEqual({ client: 'acme', update: true, catalog: true });
 		expect(refused(() => parseClientLoadArgs(['acme', '--catalog']))).toBe(`--catalog updates the products of an existing organization; pass it with --update. ${clientLoadUsage}`);
-		expect(clientLoadUsage).toBe('Usage: pnpm client:load <client> [--update [--catalog [--overwrite-admin-edits]] [--campaign]] [--host <hostname>]');
+		expect(clientLoadUsage).toBe('Usage: pnpm client:load <client> [--update [--catalog [--overwrite-admin-edits]] [--campaign] | --update [--legal-only] [--announce-rules [--with-chances]]] [--host <hostname>]');
 	});
 
 	it('takes --campaign only together with --update (launch prep 2026-11-10, S4)', () => {
@@ -40,7 +40,38 @@ describe('pnpm client:load arguments', () => {
 	it('takes --overwrite-admin-edits only together with --catalog', () => {
 		expect(parseClientLoadArgs(['acme', '--update', '--catalog', '--overwrite-admin-edits'])).toEqual({ client: 'acme', update: true, catalog: true, overwriteAdminEdits: true });
 		expect(() => parseClientLoadArgs(['acme', '--update', '--overwrite-admin-edits'])).toThrow(
-			'--overwrite-admin-edits writes the pack over products edited in the admin; pass it with --update --catalog. Usage: pnpm client:load <client> [--update [--catalog [--overwrite-admin-edits]] [--campaign]] [--host <hostname>]'
+			'--overwrite-admin-edits writes the pack over products edited in the admin; pass it with --update --catalog. Usage: pnpm client:load <client> [--update [--catalog [--overwrite-admin-edits]] [--campaign] | --update [--legal-only] [--announce-rules [--with-chances]]] [--host <hostname>]'
+		);
+	});
+
+	// odd/tasks/direct-raffle-checkout.md S26: publish only the legal texts, or a new announced version of the bases.
+	it('takes --legal-only and --announce-rules only with --update, alone or together, never with --catalog or --campaign', () => {
+		expect(parseClientLoadArgs(['acme', '--update', '--legal-only'])).toEqual({ client: 'acme', update: true, legalOnly: true });
+		expect(parseClientLoadArgs(['acme', '--update', '--announce-rules'])).toEqual({ client: 'acme', update: true, announceRules: true });
+		expect(parseClientLoadArgs(['acme', '--update', '--legal-only', '--announce-rules', '--host', 'a.test'])).toEqual({ client: 'acme', update: true, legalOnly: true, announceRules: true, host: 'a.test' });
+		expect(refused(() => parseClientLoadArgs(['acme', '--legal-only']))).toBe(`--legal-only publishes the legal texts of an existing organization; pass it with --update. ${clientLoadUsage}`);
+		expect(refused(() => parseClientLoadArgs(['acme', '--announce-rules']))).toBe(`--announce-rules adds a version of the bases of an existing campaign; pass it with --update. ${clientLoadUsage}`);
+		for (const other of ['--catalog', '--campaign']) {
+			expect(refused(() => parseClientLoadArgs(['acme', '--update', '--legal-only', other]))).toBe(
+				`--legal-only and --announce-rules change only the legal texts and the bases; run ${other} on its own. ${clientLoadUsage}`
+			);
+			expect(refused(() => parseClientLoadArgs(['acme', '--update', '--announce-rules', other]))).toBe(
+				`--legal-only and --announce-rules change only the legal texts and the bases; run ${other} on its own. ${clientLoadUsage}`
+			);
+		}
+	});
+
+	// odd/tasks/raffle-upgrade-2026-12-23.md S2: the new bases may bring the pack's chances, only when asked.
+	it('takes --with-chances only together with --announce-rules', () => {
+		expect(parseClientLoadArgs(['acme', '--update', '--announce-rules', '--with-chances'])).toEqual({ client: 'acme', update: true, announceRules: true, withChances: true });
+		expect(parseClientLoadArgs(['acme', '--update', '--legal-only', '--announce-rules', '--with-chances'])).toEqual({ client: 'acme', update: true, legalOnly: true, announceRules: true, withChances: true });
+		// Without it, the result is the one before the flag existed: no withChances key at all.
+		expect(Object.keys(parseClientLoadArgs(['acme', '--update', '--announce-rules']))).toEqual(['client', 'update', 'announceRules']);
+		for (const argv of [['acme', '--with-chances'], ['acme', '--update', '--with-chances'], ['acme', '--update', '--legal-only', '--with-chances']]) {
+			expect(refused(() => parseClientLoadArgs(argv))).toBe(`--with-chances publishes the pack's chances with its new bases; pass it with --update --announce-rules. ${clientLoadUsage}`);
+		}
+		expect(refused(() => parseClientLoadArgs(['acme', '--update', '--announce-rules', '--with-chances', '--catalog']))).toBe(
+			`--legal-only and --announce-rules change only the legal texts and the bases; run --catalog on its own. ${clientLoadUsage}`
 		);
 	});
 

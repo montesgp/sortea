@@ -1,0 +1,26 @@
+{
+	"name": "@sortea/ticket",
+	"private": true,
+	"version": "0.1.0",
+	"type": "module",
+	"exports": {
+		".": "./src/index.ts"
+	},
+	"scripts": {
+		"check": "tsc -p tsconfig.json",
+		"test": "vitest run"
+	},
+	"dependencies": {
+		"@expo-google-fonts/archivo": "0.4.2",
+		"@expo-google-fonts/big-shoulders": "0.4.1",
+		"@expo-google-fonts/inter-tight": "0.4.2",
+		"@resvg/resvg-wasm": "2.6.2",
+		"@sortea/db": "workspace:*",
+		"@sortea/domain": "workspace:*"
+	},
+	"devDependencies": {
+		"@types/node": "^22.19.0",
+		"typescript": "^6.0.3",
+		"vitest": "^4.1.8"
+	}
+}

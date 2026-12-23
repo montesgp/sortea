@@ -13,6 +13,7 @@ import { awardRoutes } from './modules/awards';
 import { campaignExpenseRoutes } from './modules/campaign-expenses';
 import { catalogAdminRoutes } from './modules/catalog-admin';
 import { checkoutRoutes } from './modules/checkout';
+import { directCheckoutRoutes } from './modules/direct-checkout';
 import { couponLookupRoutes } from './modules/coupon-lookup';
 import { cmsRoutes } from './modules/cms';
 import { drawRoomRoutes } from './modules/draw-room';
@@ -117,6 +118,7 @@ export async function buildApp(
 	});
 	await app.register(publicRoutes);
 	await app.register(checkoutRoutes);
+	await app.register(directCheckoutRoutes);
 	await app.register(geoRoutes);
 	await app.register(webhookRoutes);
 	await app.register(lookupRoutes);

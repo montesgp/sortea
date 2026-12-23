@@ -31,7 +31,7 @@ Everything runs on Railway (ADR 0020): one project per client, `sortea-<client>`
 
 ## Web service
 
-- [ ] On the Railway `web` service, set `ADDRESS_HEADER=X-Forwarded-For` and `XFF_DEPTH=1`, so the panel's sign-in throttle and the API rate limit see each visitor's address instead of the proxy's (docs/spec/SECURITY.md, "Acceso al panel").
+- [ ] On the Railway `web` service, set `ADDRESS_HEADER=X-Forwarded-For` and `XFF_DEPTH=2` (Railway appends its edge proxy after the client: with `1` every visitor is the proxy, as found on 2026-11-29, odd/tasks/checkout-insights.md L6), so the panel's sign-in throttle and the API rate limit see each visitor's address instead of the proxy's (docs/spec/SECURITY.md, "Acceso al panel").
 - [ ] Put the panel behind Cloudflare Access (an `admin.` hostname with an email check before the login page; free up to 50 users), so bots never reach `/admin/login`.
 
 ## Back-office accounts

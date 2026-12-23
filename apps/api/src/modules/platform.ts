@@ -1,6 +1,9 @@
-import { and, asc, count, desc, eq, gt, inArray, orgRoles, schema as s, type Database, type Executor } from '@sortea/db';
+import { and, asc, count, desc, eq, gt, inArray, orgRoles, schema as s, sql, type Database, type Executor } from '@sortea/db';
 import { AdminUserError, MembershipError, addOrganizationMember, createAdminUser, setAdminUserAlias, updateOrganizationMember } from '@sortea/db/admin-users';
 import {
+	campaignConversionDays,
+	conversionRange,
+	localDay,
 	mapsUrlSchema,
 	publicContact,
 	publicSocial,
@@ -16,6 +19,8 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { requirePlatformAdmin } from '../lib/admin-context';
 import { audit } from '../lib/audit';
+import { participationCampaign } from '../lib/campaign-state';
+import { conversionReport } from '../lib/conversion-report';
 import { saveMapsUrl, saveSocial, saveWhatsApp } from '../lib/organization-contact';
 import { ApiError, notFound, parse } from '../lib/errors';
 import { normalizeHostname } from '../lib/tenant';
@@ -85,6 +90,12 @@ const keepWhenEmpty = <T extends z.ZodType>(schema: T) => z.preprocess((value) =
 const credentialsUpdateBody = z.object({ accessToken: keepWhenEmpty(accessToken), webhookSecret: keepWhenEmpty(webhookSecret) });
 
 /**
+ * "Desde" and "Hasta" of the conversion report, YYYY-MM-DD days of the organization, checked by
+ * `conversionRange`; `campaignId` limits it to one of the organization's campaigns (S6).
+ */
+const conversionQuery = z.object({ from: z.string().trim().max(10).optional(), to: z.string().trim().max(10).optional(), campaignId: z.uuid().optional() });
+
+/**
  * Platform administration (platform_superadmin). The only module that works
  * across organizations, so every call is authenticated as platform staff and
  * audited. Secrets are write-only: responses carry a masked hint, never the
@@ -122,6 +133,39 @@ export async function platformRoutes(app: FastifyInstance) {
 		await requirePlatformAdmin(request);
 		const { id } = parse(idParams, request.params);
 		return deps.db.withPlatform((db) => organizationDetail(db, id, deps.config.API_PUBLIC_URL));
+	});
+
+	/**
+	 * The conversion report of one organization (odd/tasks/checkout-insights.md S3, ADR 0028): its orders
+	 * created between two of its local days and what their purchase context says, only as aggregates.
+	 * Read inside the organization's tenant. With a campaign (S6) only its orders count and, without
+	 * dates, the range is its opening to its closing; another organization's campaign is not found.
+	 * The answer lists the campaigns for the page's selector and the one it picks by default.
+	 */
+	app.get('/platform/organizations/:id/conversion', async (request) => {
+		await requirePlatformAdmin(request);
+		const { id } = parse(idParams, request.params);
+		const query = parse(conversionQuery, request.query);
+		const [organization] = await deps.db.withPlatform((db) =>
+			db.select({ id: s.organizations.id, name: s.organizations.name, timezone: s.organizations.timezone }).from(s.organizations).where(eq(s.organizations.id, id))
+		);
+		if (!organization) throw notFound('Organización');
+		const now = deps.now();
+		const today = localDay(now, organization.timezone);
+		return deps.db.withTenant(id, async (tx) => {
+			const campaigns = await tx
+				.select({ id: s.campaigns.id, title: s.campaigns.title, status: s.campaigns.status, opensAt: s.campaigns.opensAt, closesAt: s.campaigns.closesAt })
+				.from(s.campaigns)
+				.orderBy(sql`${s.campaigns.opensAt} desc nulls last`, desc(s.campaigns.createdAt), asc(s.campaigns.id));
+			const campaign = query.campaignId ? (campaigns.find((candidate) => candidate.id === query.campaignId) ?? null) : null;
+			if (query.campaignId && !campaign) throw notFound('Campaña');
+			const days = campaign && !query.from && !query.to ? campaignConversionDays(campaign, organization.timezone, today) : null;
+			const range = conversionRange(days?.from ?? query.from, days?.to ?? query.to, today);
+			if (!range.ok) throw new ApiError(400, range.code, range.message);
+			const report = await conversionReport(tx, organization, { from: range.from, to: range.to }, campaign?.id);
+			const taking = await participationCampaign(tx, now, deps.config.COMPLIANCE_DEMO);
+			return { ...report, campaign, campaigns, defaultCampaignId: taking?.campaign.id ?? campaigns[0]?.id ?? null, today };
+		});
 	});
 
 	app.post('/platform/organizations', async (request, reply) => {

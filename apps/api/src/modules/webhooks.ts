@@ -2,7 +2,7 @@ import { eq, schema as s } from '@sortea/db';
 import { verifyMercadoPagoSignature, type SignatureCheck } from '@sortea/domain/server';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { applyVerifiedPayment, type ConfirmationOutcome } from '../payments/confirm';
+import { applyVerifiedPayment, PayerUnavailableError, type ConfirmationOutcome } from '../payments/confirm';
 import { loadMercadoPagoAccounts, type MercadoPagoAccount } from '../payments/integrations';
 import { ProviderError, type ProviderPayment } from '../payments/provider';
 
@@ -140,20 +140,30 @@ export async function webhookRoutes(app: FastifyInstance) {
 		}
 		const { account, payment } = found;
 
-		const outcome = await deps.db.withTenant(organizationId, (tx) =>
-			applyVerifiedPayment(
-				tx,
-				{
-					organizationId,
-					paymentAccountId: account.id,
-					expectedCollectorId: account.collectorId,
-					pseudonymPepper: deps.config.PSEUDONYM_PEPPER,
-					complianceDemo: deps.config.COMPLIANCE_DEMO,
-					now: deps.now()
-				},
-				payment
-			)
-		);
+		let outcome: ConfirmationOutcome;
+		try {
+			outcome = await deps.db.withTenant(organizationId, (tx) =>
+				applyVerifiedPayment(
+					tx,
+					{
+						organizationId,
+						paymentAccountId: account.id,
+						expectedCollectorId: account.collectorId,
+						pseudonymPepper: deps.config.PSEUDONYM_PEPPER,
+						complianceDemo: deps.config.COMPLIANCE_DEMO,
+						now: deps.now()
+					},
+					payment
+				)
+			);
+		} catch (error) {
+			if (!(error instanceof PayerUnavailableError)) throw error;
+			// A direct-link order whose payer could not be read: nothing was written, and non-2xx makes
+			// Mercado Pago retry (odd/tasks/direct-raffle-checkout.md L6).
+			await record('provider_error', error.code, account.id);
+			rejected('provider_error', error.code);
+			return reply.status(503).send({ error: { code: 'provider_unavailable' } });
+		}
 		await record(outcome, null, account.id);
 		const applied = { ...facts, outcome, orderReference: payment.externalReference, integrationId: account.id };
 		if (MISMATCHES.has(outcome)) request.log.warn(applied, 'mercadopago webhook rejected');

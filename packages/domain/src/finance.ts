@@ -54,9 +54,14 @@ export interface CampaignResultInput {
 	expensesMinor: number;
 }
 
+/** What the sales leave once refunded and Mercado Pago took its fees: sales − refunds − fees. */
+export function netSales(input: Pick<CampaignResultInput, 'salesMinor' | 'refundsMinor' | 'feesMinor'>): number {
+	return input.salesMinor - input.refundsMinor - input.feesMinor;
+}
+
 /** The result of a campaign, or of the whole organization (S5): sales − refunds − fees − prizes − expenses. */
 export function campaignResult(input: CampaignResultInput): number {
-	return input.salesMinor - input.refundsMinor - input.feesMinor - input.prizesMinor - input.expensesMinor;
+	return netSales(input) - input.prizesMinor - input.expensesMinor;
 }
 
 /**

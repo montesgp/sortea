@@ -1,8 +1,8 @@
 /**
  * Who a winner's public identity covers (S5; owner-feedback-2026-11-14 S3).
  *
- * Every winner and alternate is published with name, city and chances, with no
- * consent to ask: the identity must match the delivery, which may be recorded
+ * Every winner and alternate is published with name and chances, never the city
+ * (odd/tasks/direct-raffle-checkout.md S25), with no consent to ask: the identity must match the delivery, which may be recorded
  * on video. Never the document, address, email or phone, which stay in the
  * panel for the delivery. The `winner_publicity` decisions stored before S3
  * stay in `contact_consents` and are no longer read.

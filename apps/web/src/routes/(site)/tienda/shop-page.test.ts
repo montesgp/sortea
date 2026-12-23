@@ -5,8 +5,8 @@ import ShopPage from './+page.svelte';
 
 // Owner feedback 2026-11-15 (S1): the shop is the page linked from social media,
 // where the campaign is already explained. With a campaign it opens with one
-// plain heading, "Participaciones por <campaign>", and the products right after
-// it; the campaign data (dates, countdown, prizes, transparency) goes after the
+// plain heading, the campaign's title as on /sorteo (owner feedback 2026-11-27
+// S3, no "Participaciones por"), and the products right after it; the campaign data (dates, countdown, prizes, transparency) goes after the
 // last product.
 
 vi.mock('$app/forms', () => ({ enhance: () => ({ destroy() {} }) }));
@@ -48,15 +48,24 @@ const page = (featured: CampaignSummary | null, openChances: typeof chances | nu
 	}).body;
 
 describe('shop page (S1)', () => {
-	it('opens with "Participaciones por <campaign>" and the products, and puts the campaign after the last product', () => {
+	it('opens with the campaign title and the products, and puts the campaign after the last product', () => {
 		const html = page(campaign);
 		const headings = [...html.matchAll(/<h1[^>]*>([\s\S]*?)<\/h1>/g)].map((match) => text(match[1]!));
-		expect(headings).toEqual(['Participaciones por Moto 0 km']);
+		expect(headings).toEqual(['Moto 0 km']);
+		// The title of /sorteo, without the old kicker (owner feedback 2026-11-27 S3).
+		expect(/<h1 [^>]*>/.exec(html)?.[0]).toMatch(/class="campaign-title[ "]/);
+		expect(text(html)).not.toContain('Participaciones por');
+		// Nor in the title a shared link shows (S3).
+		const head = render(ShopPage, {
+			props: { data: { products, chances, unavailable: false, featured: campaign, serverTime: '2026-11-15T12:00:00.000Z', example: null, site, origin: 'https://taller.example' }, form: null } as never
+		}).head;
+		expect(head).not.toContain('Participaciones por');
+		expect(head).toMatch(/<meta property="og:title" content="Moto 0 km \| /);
 
 		const body = text(html);
 		const firstProduct = body.indexOf('Manual Taller Demo');
 		const lastProduct = body.lastIndexOf('Checklist Taller Demo');
-		expect(body.indexOf('Participaciones por Moto 0 km')).toBeLessThan(firstProduct);
+		expect(body.indexOf('Moto 0 km')).toBeLessThan(firstProduct);
 		// Nothing about the campaign comes before the products.
 		for (const campaignData of ['Apertura', 'Cierre', 'Premios', 'Transparencia y bases']) {
 			expect(body.indexOf(campaignData), campaignData).toBeGreaterThan(lastProduct);
@@ -75,7 +84,7 @@ describe('shop page (S1)', () => {
 		const firstProduct = body.indexOf('Manual Taller Demo');
 		const pill = body.indexOf('Participaciones abiertas');
 		expect(pill).toBeGreaterThanOrEqual(0);
-		expect(pill).toBeLessThan(body.indexOf('Participaciones por Moto 0 km'));
+		expect(pill).toBeLessThan(body.indexOf('Moto 0 km'));
 		expect(html).toMatch(/class="[^"]*chip ok[^"]*live/);
 		const invitation = body.indexOf('Cada compra te suma chances para ganar. Elegí tu producto y participá.');
 		expect(invitation).toBeGreaterThan(pill);
@@ -84,7 +93,7 @@ describe('shop page (S1)', () => {
 
 	it('shows the status of a campaign that does not accept participations yet, without the invitation', () => {
 		const body = text(page({ ...campaign, status: 'published' }));
-		expect(body.indexOf('Próximamente')).toBeLessThan(body.indexOf('Participaciones por Moto 0 km'));
+		expect(body.indexOf('Próximamente')).toBeLessThan(body.indexOf('Moto 0 km'));
 		expect(body).not.toContain('Participaciones abiertas');
 		expect(body).not.toContain('Cada compra te suma chances');
 	});
@@ -218,7 +227,7 @@ describe('shop page with the campaign content (2026-11-15c S2)', () => {
 		}
 		expect(html).toContain('alt="La moto de costado"');
 		expect(html).toContain('Bases completas.');
-		expect([...html.matchAll(/<h1[^>]*>([\s\S]*?)<\/h1>/g)].map((match) => text(match[1]!))).toEqual(['Participaciones por Moto 0 km']);
+		expect([...html.matchAll(/<h1[^>]*>([\s\S]*?)<\/h1>/g)].map((match) => text(match[1]!))).toEqual(['Moto 0 km']);
 		expect([...html.matchAll(/<h2[^>]*>([\s\S]*?)<\/h2>/g)].map((match) => text(match[1]!))).toContain('Moto 0 km');
 		expect(html).toContain('href="/sorteos/moto/transparencia?desde=tienda"');
 		// The products are above: the campaign content does not repeat them.

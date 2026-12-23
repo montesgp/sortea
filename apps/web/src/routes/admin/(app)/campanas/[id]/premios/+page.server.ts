@@ -20,7 +20,8 @@ export interface AwardView {
 	operable: boolean;
 	notes: string | null;
 	decidedAt: string | null;
-	holder: { name: string; email: string; phone: string | null; location: string | null } | null;
+	/** No email for a direct-link payer Mercado Pago gave none for (odd/tasks/direct-raffle-checkout.md S6). */
+	holder: { name: string; email: string | null; phone: string | null; location: string | null } | null;
 	fulfillment: { status: string; scheduledFor: string | null; deliveredAt: string | null; evidenceUrl: string | null; notes: string | null } | null;
 }
 

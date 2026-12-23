@@ -16,6 +16,8 @@ export interface ApiOptions {
 	lookupToken?: string | null;
 	/** Longer than the default 15 seconds only for large uploads (videos, ADR 0009). */
 	timeoutMs?: number;
+	/** A successful answer is bytes (the purchase ticket's PNG), given as an ArrayBuffer; an error is still read as JSON. */
+	binary?: boolean;
 }
 
 /**
@@ -46,6 +48,7 @@ export async function api<T>(event: Pick<RequestEvent, 'url' | 'getClientAddress
 		return { ok: false, status: 503, code: 'api_unreachable', message: 'El servicio no está disponible en este momento. Probá de nuevo en unos minutos' };
 	}
 
+	if (options.binary && response.ok) return { ok: true, status: response.status, data: (await response.arrayBuffer()) as T };
 	const text = await response.text();
 	const body = text ? safeJson(text) : null;
 	if (response.ok) return { ok: true, status: response.status, data: body as T };

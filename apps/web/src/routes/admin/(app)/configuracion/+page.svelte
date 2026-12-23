@@ -1,17 +1,21 @@
 <script lang="ts">
+	import { socialNetworks, type SocialNetwork } from '@sortea/domain';
 	import type { PageProps } from './$types';
 
 	let { data, form }: PageProps = $props();
 	// A rejected number stays in the field to be corrected; otherwise show the saved one.
 	const whatsappValue = $derived(form && 'whatsapp' in form ? form.whatsapp : data.settings.contact.whatsapp ? `+${data.settings.contact.whatsapp}` : '');
 	const social = $derived(form && 'social' in form ? form.social : null);
-	const networks = [
-		{ key: 'instagram', label: 'Instagram', placeholder: 'https://www.instagram.com/tu-cuenta/' },
-		{ key: 'tiktok', label: 'TikTok', placeholder: 'https://www.tiktok.com/@tu-cuenta' },
-		{ key: 'youtube', label: 'YouTube', placeholder: 'https://www.youtube.com/@tu-canal' },
-		{ key: 'facebook', label: 'Facebook', placeholder: 'https://www.facebook.com/tu-pagina' }
-	] as const;
-	const linkValue = (key: (typeof networks)[number]['key']) => (social ? (social.links as Record<string, string>)[key] : (data.settings.social?.[key] ?? ''));
+	// Every network the domain knows, in its order; the placeholder shows what a profile link looks like.
+	const placeholders: Record<SocialNetwork, string> = {
+		instagram: 'https://www.instagram.com/tu-cuenta/',
+		tiktok: 'https://www.tiktok.com/@tu-cuenta',
+		youtube: 'https://www.youtube.com/@tu-canal',
+		youtubeShorts: 'https://www.youtube.com/@tu-canal/shorts',
+		facebook: 'https://www.facebook.com/tu-pagina'
+	};
+	const networks = (Object.entries(socialNetworks) as [SocialNetwork, string][]).map(([key, label]) => ({ key, label, placeholder: placeholders[key] }));
+	const linkValue = (key: SocialNetwork) => (social ? (social.links as Record<string, string>)[key] : (data.settings.social?.[key] ?? ''));
 	const linkError = (key: string) => (social?.errors as Record<string, string> | undefined)?.[key];
 </script>
 

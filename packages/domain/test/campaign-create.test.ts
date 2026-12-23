@@ -110,9 +110,12 @@ describe('new campaign input', () => {
 		});
 	});
 
-	it('refuses chances outside 0 to 100', () => {
-		const result = campaignCreateSchema.safeParse({ ...valid, chancesPerProduct: { '7f2a6f4e-2f41-4c8e-9a51-0d3c2b1a9e10': 101 } });
+	// 150 since odd/tasks/raffle-upgrade-2026-12-23.md S2 (100 before).
+	it('refuses chances outside 0 to 150', () => {
+		const result = campaignCreateSchema.safeParse({ ...valid, chancesPerProduct: { '7f2a6f4e-2f41-4c8e-9a51-0d3c2b1a9e10': 151 } });
 		expect(result.success).toBe(false);
+		const top = campaignCreateSchema.safeParse({ ...valid, chancesPerProduct: { '7f2a6f4e-2f41-4c8e-9a51-0d3c2b1a9e10': 150 } });
+		expect(top.success && top.data.chancesPerProduct).toEqual({ '7f2a6f4e-2f41-4c8e-9a51-0d3c2b1a9e10': 150 });
 	});
 
 	it('explains wrong chances and unknown products in Spanish', () => {
@@ -120,7 +123,8 @@ describe('new campaign input', () => {
 			const result = campaignCreateSchema.safeParse({ ...valid, chancesPerProduct });
 			return result.success ? [] : result.error.issues.map((issue) => [issue.path[0], issue.message]);
 		};
-		const chances = 'Las chances por unidad son un número entero de 0 a 100';
+		const chances = 'Las chances por unidad son un número entero de 0 a 150';
+		expect(messages({ '7f2a6f4e-2f41-4c8e-9a51-0d3c2b1a9e10': 151 })).toEqual([['chancesPerProduct', chances]]);
 		expect(messages({ '7f2a6f4e-2f41-4c8e-9a51-0d3c2b1a9e10': -1 })).toEqual([['chancesPerProduct', chances]]);
 		expect(messages({ '7f2a6f4e-2f41-4c8e-9a51-0d3c2b1a9e10': 1.5 })).toEqual([['chancesPerProduct', chances]]);
 		expect(messages({ '7f2a6f4e-2f41-4c8e-9a51-0d3c2b1a9e10': 'dos' })).toEqual([['chancesPerProduct', chances]]);

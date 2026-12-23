@@ -1,8 +1,9 @@
 <script lang="ts">
-	import { formatEntryNumber } from '@sortea/domain';
+	import { formatEntryNumber, whatsappLink } from '@sortea/domain';
 	import DocumentChecks from '#lib/components/DocumentChecks.svelte';
 	import { documentChecks, documentField, documentFields } from '#lib/document-field.js';
 	import { dateTime, money, orderStatusLabel } from '#lib/format.js';
+	import SuccessNotice from '#lib/components/SuccessNotice.svelte';
 	import type { PageProps } from './$types';
 
 	let { data, form }: PageProps = $props();
@@ -14,6 +15,11 @@
 	// Its requirements tick green while typed, as in the checkout (owner feedback 2026-11-15b S1).
 	let documentNumber = $state('');
 	const docChecks = $derived(documentChecks(documentType, documentNumber));
+	// A direct-link buyer without email gets no code (odd/tasks/direct-raffle-checkout.md S11). The line never
+	// depends on the document or on the API's answer, so it tells nobody who bought.
+	const whatsapp = $derived(
+		whatsappLink(data.site?.contact.whatsapp, 'Hola, pagué desde el enlace del sorteo y no me llega el código para consultar mis compras. Les paso mi documento para que las revisen:')
+	);
 </script>
 
 <svelte:head>
@@ -99,7 +105,7 @@
 					{#if form && 'error' in form && form.error}
 						<p class="notice error" role="alert">{form.error}</p>
 					{:else}
-						<p class="notice ok" role="status">{form?.message}</p>
+						<SuccessNotice>{form?.message}</SuccessNotice>
 					{/if}
 					<form method="POST" action="?/verify" class="stack">
 						<input type="hidden" name="challengeId" value={form?.challengeId} />
@@ -164,6 +170,9 @@
 				</form>
 			</div>
 		</div>
+		{#if whatsapp}
+			<p class="help muted">¿Pagaste desde el enlace del sorteo y no te llega el código? <a href={whatsapp} target="_blank" rel="noopener noreferrer">Escribinos por WhatsApp</a> con tu documento y revisamos tus compras.</p>
+		{/if}
 	{/if}
 </section>
 
@@ -291,6 +300,10 @@
 
 	.small {
 		font-size: var(--step--1);
+	}
+
+	.help {
+		max-width: 60ch;
 	}
 
 	@media (max-width: 820px) {

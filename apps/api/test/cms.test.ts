@@ -357,3 +357,113 @@ describe('FAQs', () => {
 		expect(list.json().faqs).toHaveLength(1);
 	});
 });
+
+// odd/tasks/link-page.md S4: the brand block carries an optional subtitle for the link page.
+describe('link page subtitle (S4)', () => {
+	const brand = { logo: null, logoAlt: 'Taller Demo', tagline: 'Motos clásicas' };
+
+	it('saves, publishes and serves the subtitle, and refuses one over 160 characters', async () => {
+		const auth = await adminHeaders(ctx, other);
+		const content = { ...brand, linksSubtitle: 'Restauramos motos y te contamos su historia.' };
+		expect((await call('PUT', '/admin/cms/blocks/brand', { content }, auth)).statusCode).toBe(200);
+		expect((await call('POST', '/admin/cms/blocks/brand/publish', undefined, auth)).statusCode).toBe(200);
+		expect((await site(other)).content.brand).toEqual(content);
+
+		const long = await call('PUT', '/admin/cms/blocks/brand', { content: { ...brand, linksSubtitle: 'x'.repeat(161) } }, auth);
+		expect(long.statusCode).toBe(400);
+		expect((await site(other)).content.brand).toEqual(content);
+	});
+});
+
+// odd/tasks/link-page.md S7, S8: the `links` block chooses the featured link of /enlaces, its
+// badge and the order of the rest, edited and published like every block.
+describe('link page order (S7, S8)', () => {
+	const links = { featured: 'raffle', badge: 'Sorteo en curso', order: ['raffle', 'facebook', 'instagram', 'youtube', 'youtubeShorts', 'tiktok', 'maps', 'whatsapp', 'site'], image: null };
+	// Content saved without the raffle link setting goes to the shop (odd/tasks/direct-raffle-checkout.md S10),
+	// and without the checkout animation shows the simple one (odd/tasks/checkout-loader.md S2).
+	const served = { ...links, raffleCheckout: { mode: 'shop' }, checkoutLoader: 'simple' };
+
+	it('saves a draft, publishes and serves the block only to its organization', async () => {
+		const auth = await adminHeaders(ctx, other);
+		const saved = await call('PUT', '/admin/cms/blocks/links', { content: links }, auth);
+		expect(saved.statusCode, saved.body).toBe(200);
+		expect((await site(other)).content.links).toBeUndefined();
+		expect((await call('POST', '/admin/cms/blocks/links/publish', undefined, auth)).statusCode).toBe(200);
+		expect((await site(other)).content.links).toEqual(served);
+		expect((await site()).content.links).toBeUndefined();
+		const overview = (await call('GET', '/admin/cms', undefined, auth)).json();
+		expect(overview.blocks.find((block: { key: string }) => block.key === 'links')).toMatchObject({ published: links, version: 1 });
+	});
+
+	it('refuses repeated or unknown channels and a long badge without changing what is published', async () => {
+		const auth = await adminHeaders(ctx, other);
+		const refusals = [
+			[{ ...links, order: ['facebook', 'facebook'] }, { path: 'order', message: 'Cada canal va una sola vez en el orden' }],
+			[{ ...links, order: ['twitter'] }, { path: 'order.0', message: 'Canal desconocido' }],
+			[{ ...links, featured: 'twitter' }, { path: 'featured', message: 'Canal desconocido' }],
+			[{ ...links, badge: 'x'.repeat(41) }, { path: 'badge', message: 'Usá hasta 40 caracteres' }]
+		] as const;
+		for (const [content, issue] of refusals) {
+			const refused = await call('PUT', '/admin/cms/blocks/links', { content }, auth);
+			expect(refused.statusCode).toBe(400);
+			expect(refused.json().error).toMatchObject({ code: 'invalid_content', details: { issues: [issue] } });
+		}
+		const overview = (await call('GET', '/admin/cms', undefined, auth)).json();
+		expect(overview.blocks.find((block: { key: string }) => block.key === 'links')).toMatchObject({ draft: null, published: links, version: 1 });
+		expect((await site(other)).content.links).toEqual(served);
+	});
+});
+
+// odd/tasks/link-page.md S9: the `links` block carries the image a shared /enlaces link shows,
+// with the same rules as every block image: a library image of the organization, a path on the
+// same site or an https address, resolved to its public URL on the site.
+describe('link page preview image (S9)', () => {
+	const links = { featured: 'raffle', badge: null, order: ['raffle', 'facebook', 'instagram', 'youtube', 'youtubeShorts', 'tiktok', 'maps', 'whatsapp', 'site'] };
+	let preview: TenantFixture;
+
+	beforeAll(async () => {
+		preview = await createTenant(ctx, 'cms-links-image');
+	});
+
+	it('saves, publishes and serves a library image resolved to its public URL, and protects it while in use', async () => {
+		const auth = await adminHeaders(ctx, preview);
+		const created = await upload(jpeg(), 'enlaces.jpg', preview, preview.ownerId);
+		expect(created.statusCode, created.body).toBe(201);
+		const { ref, id } = created.json() as { ref: string; id: string };
+		const saved = await call('PUT', '/admin/cms/blocks/links', { content: { ...links, image: ref } }, auth);
+		expect(saved.statusCode, saved.body).toBe(200);
+		expect(saved.json().draft).toEqual({ ...links, image: ref, raffleCheckout: { mode: 'shop' }, checkoutLoader: 'simple' });
+		expect((await call('POST', '/admin/cms/blocks/links/publish', undefined, auth)).statusCode).toBe(200);
+		expect((await site(preview)).content.links).toEqual({ ...links, image: `https://media.test/${ref.slice('media:'.length)}`, raffleCheckout: { mode: 'shop' }, checkoutLoader: 'simple' });
+		const overview = (await call('GET', '/admin/cms', undefined, auth)).json();
+		expect(overview.media.find((media: { id: string }) => media.id === id)).toMatchObject({ inUse: true });
+		expect((await call('DELETE', `/admin/cms/media/${id}`, undefined, auth)).statusCode).toBe(409);
+	});
+
+	it('serves a path on the same site or an https image as it is', async () => {
+		const auth = await adminHeaders(ctx, preview);
+		for (const image of ['/tenants/taller-demo/enlaces.png', 'https://cdn.example.com/enlaces.jpg']) {
+			expect((await call('PUT', '/admin/cms/blocks/links', { content: { ...links, image } }, auth)).statusCode).toBe(200);
+			expect((await call('POST', '/admin/cms/blocks/links/publish', undefined, auth)).statusCode).toBe(200);
+			expect((await site(preview)).content.links!.image).toBe(image);
+		}
+	});
+
+	it('refuses an http address, another host and an image of another organization without changing what is published', async () => {
+		const auth = await adminHeaders(ctx, preview);
+		const before = (await site(preview)).content.links;
+		for (const image of ['http://cdn.example.com/enlaces.jpg', '//cdn.example.com/enlaces.jpg']) {
+			const refused = await call('PUT', '/admin/cms/blocks/links', { content: { ...links, image } }, auth);
+			expect(refused.statusCode, image).toBe(400);
+			expect(refused.json().error.code).toBe('invalid_content');
+			expect(refused.json().error.details.issues.map((issue: { path: string }) => issue.path)).toEqual(['image']);
+		}
+		const foreign = (await upload(jpeg(), 'ajena.jpg', other, other.ownerId)).json().ref as string;
+		const unknown = await call('PUT', '/admin/cms/blocks/links', { content: { ...links, image: foreign } }, auth);
+		expect(unknown.statusCode).toBe(400);
+		expect(unknown.json().error.code).toBe('unknown_media');
+		const overview = (await call('GET', '/admin/cms', undefined, auth)).json();
+		expect(overview.blocks.find((block: { key: string }) => block.key === 'links')).toMatchObject({ draft: null });
+		expect((await site(preview)).content.links).toEqual(before);
+	});
+});

@@ -1,6 +1,6 @@
 import { mapMercadoPagoStatus } from '@sortea/domain';
 import { describe, expect, it } from 'vitest';
-import { createMercadoPagoProvider } from '../src/payments/mercadopago';
+import { createMercadoPagoProvider, paymentPayer } from '../src/payments/mercadopago';
 import { ProviderError, type ProviderCheckoutRequest } from '../src/payments/provider';
 
 // Payloads are shaped like the examples of the official reference
@@ -116,6 +116,74 @@ describe('Mercado Pago Orders adapter: checkout', () => {
 		expect(items.every((item) => item.external_code.length <= 30)).toBe(true);
 	});
 
+	it('sends the picture, description and category of an item that has them, and none for the delivery fee (checkout-insights L11)', async () => {
+		const seen: Seen[] = [];
+		const provider = createMercadoPagoProvider(fakeFetch(created, seen), () => now);
+		await provider.createCheckout(credentials, {
+			...checkout,
+			items: [
+				{ ...checkout.items[0]!, pictureUrl: 'https://moto.test/tenants/org/manual.webp', description: 'Manual de taller en PDF', categoryId: 'virtual_goods' },
+				{ id: 'variant-2', title: 'Calcomanía', quantity: 1, unitPriceMinor: 350_000, currency: 'ARS', pictureUrl: 'https://media.test/org/sticker.png', categoryId: 'others' },
+				checkout.items[1]!
+			]
+		});
+		expect((seen[0]!.body as { items: unknown[] }).items).toEqual([
+			{
+				external_code: 'variant-1',
+				title: 'Manual',
+				description: 'Manual de taller en PDF',
+				picture_url: 'https://moto.test/tenants/org/manual.webp',
+				category_id: 'virtual_goods',
+				quantity: 2,
+				unit_price: '12000.00'
+			},
+			{ external_code: 'variant-2', title: 'Calcomanía', picture_url: 'https://media.test/org/sticker.png', category_id: 'others', quantity: 1, unit_price: '3500.00' },
+			{ external_code: 'delivery', title: 'Envío', quantity: 1, unit_price: '3500.05' }
+		]);
+		expect((seen[0]!.body as { total_amount: string }).total_amount).toBe('31000.05');
+	});
+
+	it('drops a picture that is not a public https address and keeps the rest of the item', async () => {
+		const seen: Seen[] = [];
+		const provider = createMercadoPagoProvider(fakeFetch(created, seen), () => now);
+		const refused = [
+			'http://moto.test/manual.webp',
+			'https://localhost/manual.webp',
+			'https://tienda.localhost/manual.webp',
+			'https://127.0.0.1/manual.webp',
+			'https://10.1.2.3/manual.webp',
+			'https://192.168.0.10/manual.webp',
+			'https://172.20.0.1/manual.webp',
+			'https://169.254.169.254/latest',
+			'https://[::1]/manual.webp',
+			'https://intranet/manual.webp',
+			'/tenants/org/manual.webp',
+			'media:org/manual.webp',
+			'not a url'
+		];
+		for (const pictureUrl of refused) {
+			await provider.createCheckout(credentials, { ...checkout, items: [{ ...checkout.items[0]!, pictureUrl, categoryId: 'virtual_goods' }] });
+		}
+		expect(seen.map((request) => (request.body as { items: unknown[] }).items)).toEqual(
+			refused.map(() => [{ external_code: 'variant-1', title: 'Manual', category_id: 'virtual_goods', quantity: 2, unit_price: '12000.00' }])
+		);
+	});
+
+	it('sends the description on one line, trimmed and at most 256 characters, and none when it is blank', async () => {
+		const seen: Seen[] = [];
+		const provider = createMercadoPagoProvider(fakeFetch(created, seen), () => now);
+		const long = `${'Manual de taller '.repeat(30)}fin`;
+		for (const description of ['  Manual\n\nde   taller  ', long, '   ', '']) {
+			await provider.createCheckout(credentials, { ...checkout, items: [{ ...checkout.items[0]!, description }] });
+		}
+		const sent = seen.map((request) => (request.body as { items: { description?: string }[] }).items[0]!);
+		expect(sent[0]!.description).toBe('Manual de taller');
+		expect(sent[1]!.description).toBe(`${long.slice(0, 255).trimEnd()}…`);
+		expect(sent[1]!.description!.length).toBeLessThanOrEqual(256);
+		expect(sent[2]).not.toHaveProperty('description');
+		expect(sent[3]).not.toHaveProperty('description');
+	});
+
 	it('in sandbox mode sends no payer, so a test buyer can pay a test seller (spike L4)', async () => {
 		const seen: Seen[] = [];
 		const provider = createMercadoPagoProvider(fakeFetch(created, seen), () => now);
@@ -124,6 +192,16 @@ describe('Mercado Pago Orders adapter: checkout', () => {
 		expect(body).not.toHaveProperty('payer');
 		expect(JSON.stringify(body)).not.toContain('juana@example.com');
 		expect(JSON.stringify(body)).not.toContain('30123456');
+	});
+
+	it('sends no payer for an order without one, in production too: Mercado Pago tells who paid (direct-raffle-checkout L3)', async () => {
+		const seen: Seen[] = [];
+		const provider = createMercadoPagoProvider(fakeFetch(created, seen), () => now);
+		const { payer: _payer, ...direct } = checkout;
+		await provider.createCheckout(credentials, direct);
+		const body = seen[0]!.body as Record<string, unknown>;
+		expect(body).not.toHaveProperty('payer');
+		expect(body).toMatchObject({ external_reference: 'TD-7K2Q9XHD', config: { online: { success_url: checkout.returnUrls.success, auto_return: 'approved' } } });
 	});
 
 	it('expresses the time left until the order expires as an ISO 8601 duration, never longer', async () => {
@@ -167,7 +245,11 @@ describe('Mercado Pago Orders adapter: order reads', () => {
 			releaseDate: null,
 			releaseStatus: null,
 			updatedAt: new Date('2026-11-04T12:10:00.000Z'),
-			attempts: 1
+			attempts: 1,
+			// The numeric payment id of the processed transaction (odd/tasks/order-buyer-data.md S2).
+			operationId: '183961436800',
+			// The payment read answered, without a payer: known, with nothing in it.
+			payer: { id: null, email: null, firstName: null, lastName: null, nameSource: null, phone: null, identification: null }
 		});
 	});
 
@@ -487,5 +569,135 @@ describe('Mercado Pago Orders adapter: fees, net and release from the Payments A
 		const page = await provider.searchOrders(credentials, { createdFrom: new Date('2026-10-20T00:00:00Z'), createdTo: new Date('2026-10-21T00:00:00Z'), offset: 0, limit: 50 });
 		expect(seen).toHaveLength(1);
 		expect(page.results.map((order) => order.feeMinor)).toEqual([null]);
+	});
+});
+
+describe('Mercado Pago Orders adapter: the payer from the Payments API (direct-raffle-checkout L6)', () => {
+	type Answer = { status: number; body: unknown };
+
+	function routedFetch(routes: Record<string, Answer>, seen: string[] = []): typeof fetch {
+		return (async (input: string | URL | Request) => {
+			const url = new URL(String(input));
+			seen.push(url.pathname);
+			const answer = routes[url.pathname];
+			if (!answer) return new Response('{}', { status: 404 });
+			return new Response(JSON.stringify(answer.body), { status: answer.status, headers: { 'content-type': 'application/json' } });
+		}) as typeof fetch;
+	}
+
+	const ok = (body: unknown): Answer => ({ status: 200, body });
+	const orderPath = `/v1/orders/${processed.id}`;
+	const paymentPath = '/v1/payments/183961436800';
+	/** The payer of `GET /v1/payments/{id}`, as the official reference shows it. */
+	const payer = {
+		id: 1_234_567_890,
+		email: 'Comprador@Example.com',
+		first_name: 'Juana',
+		last_name: 'Pérez',
+		identification: { type: 'DNI', number: '30123456' },
+		phone: { area_code: '11', number: '23456789' }
+	};
+
+	it('reads who paid from the same payment read that brings the fees: id, email, name and document', async () => {
+		const seen: string[] = [];
+		const provider = createMercadoPagoProvider(routedFetch({ [orderPath]: ok(processed), [paymentPath]: ok({ id: 183961436800, payer }) }, seen));
+		const result = await provider.getOrder(credentials, processed.id);
+		expect(seen).toEqual([orderPath, paymentPath]);
+		expect(result.payer).toEqual({
+			id: '1234567890',
+			email: 'Comprador@Example.com',
+			firstName: 'Juana',
+			lastName: 'Pérez',
+			nameSource: 'payer',
+			phone: '11 23456789',
+			identification: { type: 'DNI', number: '30123456' }
+		});
+	});
+
+	it('takes the email from the order when the payment has none, and leaves missing or blank fields unknown', async () => {
+		const order = { ...processed, payer: { email: 'orden@example.com' } };
+		const sparse = { id: 183961436800, payer: { id: '', email: null, first_name: '  ', identification: { type: 'DNI', number: '' } } };
+		const provider = createMercadoPagoProvider(routedFetch({ [orderPath]: ok(order), [paymentPath]: ok(sparse) }));
+		expect((await provider.getOrder(credentials, processed.id)).payer).toEqual({
+			id: null,
+			email: 'orden@example.com',
+			firstName: null,
+			lastName: null,
+			nameSource: null,
+			phone: null,
+			identification: null
+		});
+
+		const bare = createMercadoPagoProvider(routedFetch({ [orderPath]: ok(processed), [paymentPath]: ok({ id: 183961436800 }) }));
+		expect((await bare.getOrder(credentials, processed.id)).payer).toEqual({ id: null, email: null, firstName: null, lastName: null, nameSource: null, phone: null, identification: null });
+	});
+
+	it('the payer stays unknown when the payment read fails, even if the order names an email', async () => {
+		const order = { ...processed, payer: { email: 'orden@example.com' } };
+		for (const status of [404, 500]) {
+			const provider = createMercadoPagoProvider(routedFetch({ [orderPath]: ok(order), [paymentPath]: { status, body: {} } }), () => now, () => {});
+			const result = await provider.getOrder(credentials, processed.id);
+			expect([status, result.status, result.payer]).toEqual([status, 'processed', null]);
+		}
+	});
+
+	it('an order that took no money, and the orders search, read no payer', async () => {
+		const provider = createMercadoPagoProvider(routedFetch({ [`/v1/orders/${created.id}`]: ok(created), [paymentPath]: ok({ payer }) }));
+		expect((await provider.getOrder(credentials, created.id)).payer).toBeNull();
+		const search = createMercadoPagoProvider(routedFetch({ '/v1/orders': ok({ data: [processed], paging: { total: '1' } }), [paymentPath]: ok({ payer }) }));
+		const page = await search.searchOrders(credentials, { createdFrom: new Date('2026-10-20T00:00:00Z'), createdTo: new Date('2026-10-21T00:00:00Z'), offset: 0, limit: 50 });
+		expect(page.results.map((order) => order.payer)).toEqual([null]);
+	});
+
+	// odd/tasks/order-buyer-data.md S1, L2: everything Mercado Pago reports, with fallbacks; empty strings and objects are missing.
+	const readPayer = async (payment: unknown) =>
+		(await createMercadoPagoProvider(routedFetch({ [orderPath]: ok(processed), [paymentPath]: ok(payment) })).getOrder(credentials, processed.id)).payer!;
+	/** What MG-J3T53T69's payment read looked like (L2): empty name, an empty phone object, an empty `additional_info.payer`. */
+	const emptyPayer = { id: 99, email: 'x@example.com', first_name: '', last_name: '', phone: { area_code: '', number: '' }, identification: { type: 'CUIL', number: '20301234567' } };
+
+	it('takes the name from additional_info.payer when the payer has none, as the payer\'s', async () => {
+		const read = await readPayer({ id: 183961436800, payer: emptyPayer, additional_info: { payer: { first_name: ' Ana ', last_name: 'Ruiz' } } });
+		expect([read.firstName, read.lastName, read.nameSource]).toEqual(['Ana', 'Ruiz', 'payer']);
+		// The payer's own name wins over additional_info.
+		const own = await readPayer({ id: 183961436800, payer: { ...emptyPayer, first_name: 'Juana', last_name: '' }, additional_info: { payer: { first_name: 'Ana', last_name: 'Ruiz' } } });
+		expect([own.firstName, own.lastName, own.nameSource]).toEqual(['Juana', null, 'payer']);
+	});
+
+	it('falls back to the card holder name, whole and trimmed in the first name, marked as the card\'s', async () => {
+		const read = await readPayer({ id: 183961436800, payer: emptyPayer, additional_info: { payer: {} }, card: { cardholder: { name: '  JUANA   M GOMEZ ', identification: {} } } });
+		expect([read.firstName, read.lastName, read.nameSource]).toEqual(['JUANA M GOMEZ', '', 'card']);
+		for (const card of [{ cardholder: { name: '   ' } }, { cardholder: {} }, {}, null]) {
+			const none = await readPayer({ id: 183961436800, payer: emptyPayer, additional_info: {}, card });
+			expect([none.firstName, none.lastName, none.nameSource]).toEqual([null, null, null]);
+		}
+	});
+
+	it('reads the phone from the payer, else from additional_info.payer; an empty phone is none', async () => {
+		expect((await readPayer({ id: 183961436800, payer: emptyPayer })).phone).toBeNull();
+		expect((await readPayer({ id: 183961436800, payer: { ...emptyPayer, phone: { area_code: '', number: '1123456789' } } })).phone).toBe('1123456789');
+		const fallback = { id: 183961436800, payer: emptyPayer, additional_info: { payer: { phone: { area_code: '351', number: '4567890' } } } };
+		expect((await readPayer(fallback)).phone).toBe('351 4567890');
+		// An area code alone is no phone anyone can call.
+		expect((await readPayer({ id: 183961436800, payer: { ...emptyPayer, phone: { area_code: '11', number: ' ' } } })).phone).toBeNull();
+	});
+
+	it('blank payer fields fall through to additional_info.payer, and a numeric phone number counts', () => {
+		const read = paymentPayer({ payer: { first_name: '', last_name: ' ', phone: { area_code: '', number: '' } }, additional_info: { payer: { first_name: 'Bea', phone: { number: 777 } } } }, {} as never);
+		expect(read).toMatchObject({ firstName: 'Bea', nameSource: 'payer', phone: '777' });
+	});
+
+	it('an area code alone is no phone, and the card holder name is trimmed with its spaces collapsed', () => {
+		const read = paymentPayer({ payer: { phone: { area_code: '11' } }, card: { cardholder: { name: '  JUAN   CARLOS ' } } }, {} as never);
+		expect(read).toMatchObject({ firstName: 'JUAN CARLOS', lastName: '', nameSource: 'card', phone: null });
+	});
+
+	it('reports the operation number: the numeric payment id, even when the payment read fails, and none for an order that took no money (S2)', async () => {
+		const failed = createMercadoPagoProvider(routedFetch({ [orderPath]: ok(processed), [paymentPath]: { status: 500, body: {} } }), () => now, () => {});
+		expect((await failed.getOrder(credentials, processed.id)).operationId).toBe('183961436800');
+		const pending = createMercadoPagoProvider(routedFetch({ [`/v1/orders/${created.id}`]: ok(created) }));
+		expect((await pending.getOrder(credentials, created.id)).operationId).toBeNull();
+		const search = createMercadoPagoProvider(routedFetch({ '/v1/orders': ok({ data: [processed, created], paging: { total: '2' } }) }));
+		const page = await search.searchOrders(credentials, { createdFrom: new Date('2026-10-20T00:00:00Z'), createdTo: new Date('2026-10-21T00:00:00Z'), offset: 0, limit: 50 });
+		expect(page.results.map((order) => order.operationId)).toEqual(['183961436800', null]);
 	});
 });

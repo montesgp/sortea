@@ -118,7 +118,8 @@ const gallery = {
  */
 // demo-2026-11b: the phone is required at checkout, to tell a winner (owner feedback 2026-11-10 S8).
 // demo-2026-11c: winners are always published by name, last name and city; no opt-out (owner feedback 2026-11-14 S3).
-const legalVersion = 'demo-2026-11c';
+// demo-2026-11d: by name and last name only, never the city (odd/tasks/direct-raffle-checkout.md S25).
+const legalVersion = 'demo-2026-11d';
 const draftNotice = {
 	title: 'Borrador',
 	body: 'Este texto es un borrador que describe cómo funciona hoy el sitio. Se reemplaza por el documento revisado por asesoría legal antes de habilitar ventas reales.'
@@ -162,7 +163,7 @@ const legal = {
 					'- Solo las personas mayores de 18 años pueden recibir chances. Para completar una compra que otorga chances debés declarar, antes de pagar, que sos mayor de 18 años; la declaración queda registrada con la compra.',
 					'- Antes de entregar un premio, Taller Demo puede verificar la edad y la identidad de la persona ganadora. Si resulta menor de 18 años, la adjudicación se anula y el premio se asigna según las bases de la campaña.',
 					'- Cuando se agotan los cupones de una campaña, no se aceptan nuevas compras de los productos que otorgan chances en ella.',
-					'- Si ganás, se publican tu nombre, tu apellido y tu ciudad; nunca tu documento, tu domicilio, tu email ni tu teléfono. El documento y el domicilio se verifican en la entrega, que puede registrarse en video.'
+					'- Si ganás, se publican tu nombre y tu apellido; nunca tu ciudad, tu documento, tu domicilio, tu email ni tu teléfono. El documento y el domicilio se verifican en la entrega, que puede registrarse en video.'
 				].join('\n')
 			},
 			{
@@ -220,7 +221,7 @@ const legal = {
 				body: [
 					'Las listas públicas de cupones de una campaña no tienen datos personales: cada cupón figura con un identificador seudónimo que no permite saber quién sos.',
 					'',
-					'Si un cupón de tu compra gana, publicamos tu nombre, tu apellido y tu ciudad, y la cantidad de chances que obtuviste en la campaña, en el sitio y durante la transmisión del sorteo. Nunca publicamos tu documento, tu domicilio, tu email ni tu teléfono. El documento y el domicilio se verifican en la entrega, que puede registrarse en video.'
+					'Si un cupón de tu compra gana, publicamos tu nombre y tu apellido, y la cantidad de chances que obtuviste en la campaña, en el sitio y durante la transmisión del sorteo. Nunca publicamos tu ciudad, tu documento, tu domicilio, tu email ni tu teléfono. El documento y el domicilio se verifican en la entrega, que puede registrarse en video.'
 				].join('\n')
 			},
 			{
@@ -315,7 +316,7 @@ const rules = [
 	'',
 	'## Resultados y ganadores',
 	'',
-	'- Una vez publicados los resultados, la página de la campaña muestra por premio la cantidad entregada y el cupón ganador de cada unidad, con el nombre, el apellido y la ciudad de la persona ganadora y la cantidad de chances que obtuvo. Durante la transmisión se muestran el nombre, el apellido y la ciudad de cada ganador.',
+	'- Una vez publicados los resultados, la página de la campaña muestra por premio la cantidad entregada y el cupón ganador de cada unidad, con el nombre y el apellido de la persona ganadora y la cantidad de chances que obtuvo. Durante la transmisión se muestran el nombre y el apellido de cada ganador.',
 	'- Nunca se publican el documento, el domicilio, el email ni el teléfono de la persona ganadora. El documento y el domicilio se verifican en la entrega, que puede registrarse en video.',
 	'',
 	'## Verificación y entrega de premios',

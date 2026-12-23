@@ -17,7 +17,7 @@ const sha = 'a'.repeat(64);
 
 describe('CMS blocks', () => {
 	it('knows every editable block', () => {
-		expect(cmsBlockKeys).toEqual(['brand', 'home', 'seo', 'announcement', 'gallery', 'legal.terms', 'legal.privacy']);
+		expect(cmsBlockKeys).toEqual(['brand', 'home', 'seo', 'announcement', 'gallery', 'links', 'legal.terms', 'legal.privacy']);
 	});
 
 	it('accepts the home content seeded for both demo organizations', () => {
@@ -53,6 +53,22 @@ describe('CMS blocks', () => {
 		expect(parseCmsBlock('announcement', { enabled: true, text: 'Abrió la campaña', linkUrl: 'javascript:alert(1)', linkLabel: 'Ver' }).success).toBe(false);
 		expect(parseCmsBlock('announcement', { enabled: true, text: 'Abrió la campaña', linkUrl: '//evil.test/x', linkLabel: 'Ver' }).success).toBe(false);
 		expect(parseCmsBlock('announcement', { enabled: true, text: 'Abrió la campaña', linkUrl: '/sorteos/moto', linkLabel: 'Ver' }).success).toBe(true);
+	});
+
+	// odd/tasks/link-page.md S4: the link page's subtitle is optional; without it the page uses the tagline.
+	it('keeps an optional subtitle for the link page in the brand block, up to 160 characters', () => {
+		const brand = { logo: null, logoAlt: 'Taller Demo', tagline: 'Motos y más' };
+		const without = parseCmsBlock('brand', brand);
+		expect(without.success && without.data.linksSubtitle).toBeUndefined();
+		expect(parseCmsBlock('brand', { ...brand, linksSubtitle: null })).toEqual({ success: true, data: { ...brand, linksSubtitle: null } });
+		expect(parseCmsBlock('brand', { ...brand, linksSubtitle: '  Restauramos motos y te contamos su historia.  ' })).toEqual({
+			success: true,
+			data: { ...brand, linksSubtitle: 'Restauramos motos y te contamos su historia.' }
+		});
+		expect(parseCmsBlock('brand', { ...brand, linksSubtitle: 'x'.repeat(160) }).success).toBe(true);
+		const long = parseCmsBlock('brand', { ...brand, linksSubtitle: 'x'.repeat(161) });
+		expect(long.success).toBe(false);
+		expect(!long.success && long.issues.map((issue) => issue.path)).toEqual(['linksSubtitle']);
 	});
 
 	// Owner feedback 2026-11-15 S3: the bar can show the campaign closing first; off unless turned on.

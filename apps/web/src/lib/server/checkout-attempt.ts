@@ -1,7 +1,7 @@
 import { dev } from '$app/env';
 import type { Cookies } from '@sveltejs/kit';
 import { z } from 'zod';
-import { readReceipt } from './receipt.js';
+import { findReceipt } from './receipt.js';
 
 /**
  * Each checkout page carries a random attempt id. Once an order is created for
@@ -44,8 +44,8 @@ export function markCheckoutDone(cookies: Cookies, attempt: string, reference: s
 }
 
 function closed(cookies: Cookies, done: Done): ClosedCheckout {
-	// The result page shows only the purchase in the receipt cookie.
-	return { reason: 'done', reference: readReceipt(cookies)?.reference === done.reference ? done.reference : null };
+	// The result page shows only the purchases in the receipt cookie.
+	return { reason: 'done', reference: findReceipt(cookies, done.reference) ? done.reference : null };
 }
 
 export function checkoutDone(cookies: Cookies, attempt: string): ClosedCheckout | null {

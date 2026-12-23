@@ -1,4 +1,5 @@
 <script lang="ts">
+	import type { Snippet } from 'svelte';
 	import { waitingText, type AppPrizeRow } from '#lib/draw-room.js';
 
 	/**
@@ -6,21 +7,24 @@
 	 * each prize in award order with its state and its winners, and one "Sortear"
 	 * per prize. Only the next prize is the highlighted action; the others the API
 	 * allows stay available, secondary. Names are the consented public name or the
-	 * masked one, as the API sends them.
+	 * masked one, as the API sends them. `actions` sits in the head, next to the progress: the
+	 * room's "Mezclar" (raffle-upgrade-2026-12-23 S5).
 	 */
 	let {
 		rows,
 		busy = false,
 		broadcast = false,
 		reason = null,
-		ondraw
-	}: { rows: readonly AppPrizeRow[]; busy?: boolean; broadcast?: boolean; reason?: string | null; ondraw?: (row: AppPrizeRow) => void } = $props();
+		ondraw,
+		actions
+	}: { rows: readonly AppPrizeRow[]; busy?: boolean; broadcast?: boolean; reason?: string | null; ondraw?: (row: AppPrizeRow) => void; actions?: Snippet } = $props();
 </script>
 
 <section class="app-prizes" aria-labelledby="app-prizes-title">
 	<div class="head">
 		<h2 id="app-prizes-title">Premios</h2>
 		<p class="progress">{rows.filter((row) => row.state === 'drawn').length} de {rows.length} sorteados</p>
+		{#if actions}<div class="actions">{@render actions()}</div>{/if}
 	</div>
 	{#if reason && !broadcast && rows.every((row) => !row.drawable)}<p class="muted small">{reason}</p>{/if}
 	<ol>
@@ -62,9 +66,14 @@
 
 	.head {
 		display: flex;
-		align-items: baseline;
-		justify-content: space-between;
-		gap: 1rem;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 0.75rem 1.5rem;
+	}
+
+	.actions {
+		margin-inline-start: auto;
+		min-width: 0;
 	}
 
 	h2 {

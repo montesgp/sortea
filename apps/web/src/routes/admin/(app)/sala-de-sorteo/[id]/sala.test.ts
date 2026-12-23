@@ -20,6 +20,8 @@ const PanelLayout = (await import('../../+layout.svelte')).default;
 const { load: layoutLoad } = await import('../../+layout.server');
 const { load: overviewLoad } = await import('../../+page.server');
 const ErrorPage = (await import('../../../+error.svelte')).default;
+const WinnerGlow = (await import('#lib/components/WinnerGlow.svelte')).default;
+const DrawUrn = (await import('#lib/components/DrawUrn.svelte')).default;
 
 const text = (html: string) =>
 	html
@@ -50,8 +52,8 @@ const recorded = () =>
 	room({
 		quinielaDraw: { round: 1, source: 'Quiniela de la Ciudad, Nocturna', drawnAt: '2026-11-30T00:00:00.000Z', extracts: Array.from({ length: 20 }, (_, index) => 5000 + index), evidenceUrl: 'https://loteria.example/extracto.pdf' },
 		winners: [
-			{ prizeId: 'cash', prizeTitle: '$100.000', position: 2, slot: 1, round: 1, role: 'winner', source: 'app_draw', entryNumber: '0042', maskedName: 'Lu*** Ñ.', identity: { name: 'Lucía Ñáñez', city: 'Molinos', chances: 1 } },
-			{ prizeId: 'moto', prizeTitle: 'Honda Wave', position: 1, slot: 1, round: 1, role: 'winner', source: 'app_draw', entryNumber: '0007', maskedName: 'Ju*** P.', identity: { name: 'Juana Pérez', city: 'Cafayate', chances: 2 } }
+			{ prizeId: 'cash', prizeTitle: '$100.000', position: 2, slot: 1, round: 1, role: 'winner', source: 'app_draw', entryNumber: '0042', maskedName: 'Lu*** Ñ.', identity: { name: 'Lucía Ñáñez', chances: 1 } },
+			{ prizeId: 'moto', prizeTitle: 'Honda Wave', position: 1, slot: 1, round: 1, role: 'winner', source: 'app_draw', entryNumber: '0007', maskedName: 'Ju*** P.', identity: { name: 'Juana Pérez', chances: 2 } }
 		],
 		appDraw: {
 			tiradas: [
@@ -178,10 +180,11 @@ describe('the room screen', () => {
 		const body = html(Room, { data: { room: recorded(), broadcast: false } });
 		const page = text(body);
 		expect(body).not.toContain('id="extract-1"');
-		expect(page).toMatch(/1\.ª \$100\.000, unidad 1 0042 Lucía Ñáñez, de Molinos Sorteo en la app/);
+		expect(page).toMatch(/1\.ª \$100\.000, unidad 1 0042 Lucía Ñáñez Sorteo en la app/);
 		expect(page).toMatch(/2\.ª \$100\.000, unidad 2 Vacante Sortear esta posición/);
-		// Every winner by the public name and city the API sends (owner-feedback-2026-11-14 S3).
-		expect(page).toMatch(/3\.ª Honda Wave 0007 Juana Pérez, de Cafayate/);
+		// Every winner by the public name the API sends, never the city (owner-feedback-2026-11-14 S3, S25).
+		expect(page).toMatch(/3\.ª Honda Wave 0007 Juana Pérez/);
+		expect(page).not.toMatch(/Cafayate|Molinos/);
 		expect(page.match(/Sortear esta posición/g)).toHaveLength(1);
 		expect(page).toContain('Registro de tiradas');
 		expect(page).toContain('Tirada 1: $100.000, unidad 1');
@@ -196,9 +199,9 @@ describe('the room screen', () => {
 		const after = html(Room, { data: { room: recorded(), broadcast: true } });
 		const page = text(after);
 		expect(page).toContain('Sortear esta posición');
-		// On air the winners table names each winner with the city, and never a document, email or phone.
-		expect(page).toContain('0007 Juana Pérez, de Cafayate');
-		for (const hidden of [hash, tiradaHash, 'https://loteria', 'loteria.example', '@', 'Copiar', 'DNI', 'Documento', 'Teléfono', 'Domicilio']) expect(after, hidden).not.toContain(hidden);
+		// On air the winners table names each winner, never the city, a document, email or phone (S25).
+		expect(page).toContain('0007 Juana Pérez');
+		for (const hidden of ['Cafayate', 'Molinos', hash, tiradaHash, 'https://loteria', 'loteria.example', '@', 'Copiar', 'DNI', 'Documento', 'Teléfono', 'Domicilio']) expect(after, hidden).not.toContain(hidden);
 		expect(page).toContain('Salir del modo transmisión');
 	});
 });
@@ -260,9 +263,9 @@ const appRoom = (state: 'fresh' | 'cashDrawn' | 'motoCommitted', extra: Record<s
 		prizes: appPrizeList,
 		winners: cashDrawn
 			? [
-					{ prizeId: 'cash', prizeTitle: 'Efectivo', position: 2, slot: 1, round: 1, role: 'winner', source: 'app_draw', entryNumber: '0004', maskedName: 'Ma*** G.', identity: { name: 'Martín Gómez', city: 'Tilcara', chances: 2 } },
-					{ prizeId: 'cash', prizeTitle: 'Efectivo', position: 2, slot: 2, round: 1, role: 'winner', source: 'app_draw', entryNumber: '0009', maskedName: 'Pe*** R.', identity: { name: 'Pedro Ruiz', city: null, chances: 3 } },
-					{ prizeId: 'cash', prizeTitle: 'Efectivo', position: 2, slot: 3, round: 1, role: 'winner', source: 'app_draw', entryNumber: '0000', maskedName: 'Ju*** P.', identity: { name: 'Juana Pérez', city: 'Cafayate', chances: 2 } }
+					{ prizeId: 'cash', prizeTitle: 'Efectivo', position: 2, slot: 1, round: 1, role: 'winner', source: 'app_draw', entryNumber: '0004', maskedName: 'Ma*** G.', identity: { name: 'Martín Gómez', chances: 2 } },
+					{ prizeId: 'cash', prizeTitle: 'Efectivo', position: 2, slot: 2, round: 1, role: 'winner', source: 'app_draw', entryNumber: '0009', maskedName: 'Pe*** R.', identity: { name: 'Pedro Ruiz', chances: 3 } },
+					{ prizeId: 'cash', prizeTitle: 'Efectivo', position: 2, slot: 3, round: 1, role: 'winner', source: 'app_draw', entryNumber: '0000', maskedName: 'Ju*** P.', identity: { name: 'Juana Pérez', chances: 2 } }
 				]
 			: [],
 		appDraw: { tiradas: [], units: [], candidateCount: null, reason: 'No hay premios vacantes para sortear en la aplicación' },
@@ -294,7 +297,7 @@ describe('the room with app prizes (T9)', () => {
 	it('lists the prizes in award order with their state, and highlights only the next one; no Quiniela entry without Quiniela prizes', () => {
 		const body = html(Room, { data: { room: appRoom('fresh'), broadcast: false } });
 		const page = text(body);
-		expect(page).toMatch(/Premios 0 de 2 sorteados Efectivo 3 unidades Pendiente Sortear Efectivo Moto 1 unidad Pendiente Sortear Moto/);
+		expect(page).toMatch(/Premios 0 de 2 sorteados Mezclar los cupones Mezclar es solo para mostrar[^.]*\. Efectivo 3 unidades Pendiente Sortear Efectivo Moto 1 unidad Pendiente Sortear Moto/);
 		expect(body).toMatch(/<button[^>]*class="draw [^"]*\bprimary\b[^"]*"[^>]*>Sortear Efectivo<\/button>/);
 		expect(body).toMatch(/<button[^>]*class="draw svelte-[a-z0-9]+"[^>]*>Sortear Moto<\/button>/);
 		expect(body).toContain('src="https://cdn.example/moto.jpg"');
@@ -313,7 +316,7 @@ describe('the room with app prizes (T9)', () => {
 	it('after a tirada shows its winners and the tirada record; a pending one shows the wait with its drand round', () => {
 		const body = html(Room, { data: { room: appRoom('motoCommitted'), broadcast: false } });
 		const page = text(body);
-		expect(page).toMatch(/Efectivo 3 unidades Sorteado 1\. 0004 Martín Gómez, de Tilcara 2\. 0009 Pedro Ruiz 3\. 0000 Juana Pérez, de Cafayate/);
+		expect(page).toMatch(/Efectivo 3 unidades Sorteado 1\. 0004 Martín Gómez 2\. 0009 Pedro Ruiz 3\. 0000 Juana Pérez(?!,)/);
 		expect(page).not.toContain('Sortear Efectivo');
 		expect(page).toMatch(/Moto 1 unidad Comprometido: esperando el número de drand Esperando el número público de drand \(ronda 5000100\)… Sortear Moto/);
 		expect(page).toContain('Registro de tiradas');
@@ -331,6 +334,66 @@ describe('the room with app prizes (T9)', () => {
 		expect(page).toContain('Ronda 5000000 de drand');
 		expect(page).toContain('fe98dc76…fe98dc76');
 		for (const hidden of [hash, tiradaHash, randomness, 'https://api.drand.sh', 'Copiar', 'Sala de sorteo', 'Todas las unidades de este premio', '@']) expect(body, hidden).not.toContain(hidden);
+	});
+});
+
+// odd/tasks/raffle-upgrade-2026-12-23.md T4 (S4, S5): "Mezclar" shows the coupons in play in an urn,
+// presentation only; the winner card keeps moving and names the exact coupon that won.
+describe('the urn and the winner card (S4, S5)', () => {
+	const mixButton = /<button type="button" class="mix[^"]*"([^>]*)>[\s\S]*?Mezclar los cupones\s*<\/button>/;
+
+	it('reads the coupons in play for the urn through the read-only route, and passes a refusal on', async () => {
+		const coupons = { campaign: { id: 'c1', round: 1, entryDigits: 4 }, candidateCount: 2, names: ['Ju*** P.'], coupons: [[0, 0], [1, 0]] };
+		adminApi.mockResolvedValueOnce(ok(coupons));
+		expect(await actions.cupones!(actionEvent({}))).toEqual({ coupons });
+		expect(adminApi.mock.calls[0]![1]).toBe('/admin/campaigns/c1/app-draw/coupons');
+		expect(adminApi.mock.calls[0]![2]?.method ?? 'GET').toBe('GET');
+		adminApi.mockResolvedValueOnce(refused(409, 'manifest_required', 'Falta el manifiesto publicado'));
+		expect(await actions.cupones!(actionEvent({}))).toMatchObject({ status: 409, data: { message: 'Falta el manifiesto publicado' } });
+	});
+
+	it('offers "Mezclar los cupones" while awarding with the manifest published, with the note that it decides nothing', () => {
+		const body = html(Room, { data: { room: appRoom('fresh'), broadcast: false } });
+		const button = body.match(mixButton);
+		expect(button, 'the button').not.toBeNull();
+		expect(button![1]).not.toContain('disabled');
+		expect(button![1]).toContain('aria-describedby="mix-note"');
+		expect(text(body)).toContain('Mezclar es solo para mostrar: no cambia el resultado, los cupones en juego ni el número de drand comprometido, y no guarda nada.');
+	});
+
+	it('keeps the button on air and hides the operator note there', () => {
+		const body = html(Room, { data: { room: appRoom('fresh'), broadcast: true } });
+		expect(body.match(mixButton)![1]).not.toContain('disabled');
+		expect(text(body)).not.toContain('Mezclar es solo para mostrar');
+		expect(body).not.toContain('mix-note');
+	});
+
+	it('disables it before the manifest, and with no coupon left in play, saying why to the operator', () => {
+		const early = html(Room, { data: { room: appRoom('fresh', { campaign: { ...room().campaign, status: 'closed' } }), broadcast: false } });
+		expect(early.match(mixButton)![1]).toContain('disabled');
+		expect(text(early)).toContain('Se mezcla con la campaña en adjudicación, con el manifiesto publicado.');
+		const { appPrizes } = appRoom('fresh') as unknown as { appPrizes: Record<string, unknown> };
+		const empty = html(Room, { data: { room: appRoom('fresh', { appPrizes: { ...appPrizes, candidateCount: 0 } }), broadcast: false } });
+		expect(empty.match(mixButton)![1]).toContain('disabled');
+		expect(text(empty)).toContain('No quedan cupones en juego para mezclar.');
+	});
+
+	it('offers it next to the Quiniela entry too', () => {
+		expect(html(Room, { data: { room: room({ campaign: { ...room().campaign, status: 'awarding' } }), broadcast: false } })).toMatch(mixButton);
+	});
+
+	it('the winner card shows the exact coupon that won, the name and the prize, with its moving layers hidden from screen readers', () => {
+		const body = html(WinnerGlow, { role: 'Ganador 2 de 3', number: '0041', name: 'Juana Pérez', prize: 'Efectivo, unidad 2' });
+		expect(text(body)).toBe('Ganador 2 de 3 0041 Juana Pérez Efectivo, unidad 2');
+		expect(body).toMatch(/<p class="winner-number[^"]*">0041<\/p>/);
+		for (const layer of ['halo', 'lap', 'sparks']) expect(body).toMatch(new RegExp(`<span class="${layer}[^"]*" aria-hidden="true"`));
+	});
+
+	it('the urn shows each coupon with its number and abbreviated name only, hidden from screen readers', () => {
+		const lanes = [[{ entryNumber: '0040', maskedName: 'Ju*** P.' }], [{ entryNumber: '0107', maskedName: 'Ma*** G.' }]];
+		const body = html(DrawUrn, { lanes, mixing: true, mix: 1, durationMs: 8000 });
+		expect(body).toMatch(/^(<!--\[-->)?<div class="urn[^"]*" aria-hidden="true"/);
+		expect(text(body)).toBe('0040 Ju*** P. 0107 Ma*** G.');
 	});
 });
 

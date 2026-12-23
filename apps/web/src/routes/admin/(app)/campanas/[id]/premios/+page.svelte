@@ -3,10 +3,11 @@
 	import DateField from '#lib/components/DateField.svelte';
 	import TextArea from '#lib/components/TextArea.svelte';
 	import { appDrawSummary, awardSourceLabel } from '#lib/app-draw.js';
-	import { awardStatusLabel, fulfillmentLabel, fulfillmentOptions, roleLabel, slotStateLabel } from '#lib/awards.js';
+	import { awardStatusLabel, fulfillmentLabel, fulfillmentOptions, holderLine, roleLabel, slotStateLabel } from '#lib/awards.js';
 	import { dateTime, prizeKindLabel } from '#lib/format.js';
 	import { drawnAtLabel, extractOutcomeLabel, ordinal } from '#lib/quiniela.js';
 	import { dateFieldValue, dateTimeFieldValue } from '#lib/date-input.js';
+	import SuccessNotice from '#lib/components/SuccessNotice.svelte';
 	import type { PageProps } from './$types';
 
 	let { data, form }: PageProps = $props();
@@ -78,7 +79,7 @@
 		oficial o acta). La plataforma no sortea: solo registra el resultado.
 	</p>
 {:else if board.resultsPublished}
-	<p class="notice ok">Los resultados están publicados y ya no se pueden corregir. Las decisiones y entregas siguen abiertas.</p>
+	<SuccessNotice role={null}>Los resultados están publicados y ya no se pueden corregir. Las decisiones y entregas siguen abiertas.</SuccessNotice>
 {:else}
 	<p class="notice">
 		Los resultados se pueden corregir hasta que se decide sobre alguien de la unidad o se publica el resultado. Cada número se valida contra el manifiesto publicado.
@@ -282,7 +283,7 @@
 										{#if awardSourceLabel(award.source)}<span class="chip neutral">{awardSourceLabel(award.source)}</span>{/if}
 									</div>
 									{#if award.holder}
-										<p class="small">{award.holder.name} · {award.holder.email}{award.holder.phone ? ` · ${award.holder.phone}` : ''}{award.holder.location ? ` · ${award.holder.location}` : ''}</p>
+										<p class="small">{holderLine(award.holder)}</p>
 									{/if}
 									{#if award.entryVoidedAfterClose}
 										<p class="notice error small">El pago de esta participación se revirtió después del cierre. Revisá qué dicen las bases antes de decidir.</p>

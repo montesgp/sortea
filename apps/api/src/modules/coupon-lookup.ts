@@ -13,9 +13,10 @@ import { winnerIdentities, type PublicWinnerIdentity } from './winners';
  * Quiniela and an operator types each extract: one request answers whether
  * the coupon was sold, whether it plays the current round's draw or already
  * holds an award, and who holds it. A coupon that holds an award shows its
- * holder's name, city and chances with no consent to ask (owner-feedback-2026-11-14
+ * holder's name and chances with no consent to ask (owner-feedback-2026-11-14
  * S3), the same for every role, owners included: this answer is shown on a public
- * stream, so never document, email, phone or address. The draw host
+ * stream, so never city (direct-raffle-checkout S25), document, email, phone or
+ * address. The draw host
  * (`draws.run`, draw-room T4) looks coupons up as operators do.
  */
 

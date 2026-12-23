@@ -123,7 +123,8 @@ test('shipping goes to the buyer city and province, asks street and postal code,
 	await page.getByLabel('Contraseña').fill(password!);
 	await page.getByRole('button', { name: 'Ingresar' }).click();
 	await expect(page.getByRole('heading', { name: 'Resumen' })).toBeVisible();
-	await page.goto(`/admin/pedidos?q=${encodeURIComponent(reference)}`);
+	// Still unpaid at the simulator: "Todos", since the list shows paid orders by default (owner-feedback-2026-11-17 S1).
+	await page.goto(`/admin/pedidos?status=todos&q=${encodeURIComponent(reference)}`);
 	const row = page.getByRole('row').filter({ hasText: reference });
 	await expect(row).toContainText('Buenos Aires');
 	await row.getByRole('link', { name: reference }).click();

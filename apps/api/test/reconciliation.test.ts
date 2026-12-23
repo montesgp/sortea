@@ -542,7 +542,9 @@ describe('orders search paging', () => {
 			releaseDate: null,
 			releaseStatus: null,
 			updatedAt: null,
-			attempts: 1
+			attempts: 1,
+			operationId: null,
+			payer: null
 		}));
 		const calls: { createdFrom: string; offset: number }[] = [];
 		const search = vi.spyOn(ctx.simulator, 'searchOrders').mockImplementation(async (_credentials, query) => {
@@ -714,6 +716,7 @@ describe('access, isolation and exports', () => {
 		expect(tooLong.statusCode).toBe(400);
 	});
 
+	// run-due reconciles every active organization of the shared test database, which grows with the whole suite.
 	it('runs the scheduled check only with the internal token and only when due', async () => {
 		const denied = await ctx.app.inject({ method: 'POST', url: '/internal/reconciliation/run-due', payload: {} });
 		expect(denied.statusCode).toBe(401);
@@ -731,7 +734,7 @@ describe('access, isolation and exports', () => {
 			tx.select().from(s.reconciliationRuns).where(eq(s.reconciliationRuns.trigger, 'scheduled'))
 		);
 		expect(run).toMatchObject({ status: 'completed', startedBy: null });
-	});
+	}, 120_000);
 });
 
 describe('finance summary of one campaign', () => {

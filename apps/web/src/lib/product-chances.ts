@@ -1,3 +1,5 @@
+import { MAX_CHANCES_PER_UNIT } from '@sortea/domain';
+
 /**
  * The admin's chances table: one row per product whose value applies to every
  * variant of it (S1, owner feedback 2026-10-22). The rules still store the
@@ -54,8 +56,8 @@ export function entriesPerUnitFromProductForm(form: FormData): { ok: true; entri
 	for (const [key, value] of form.entries()) {
 		if (!key.startsWith('chances.')) continue;
 		const chances = Number(String(value).trim() || '0');
-		if (!Number.isInteger(chances) || chances < 0 || chances > 100) {
-			return { ok: false, message: 'Las chances por unidad son un número entero de 0 a 100' };
+		if (!Number.isInteger(chances) || chances < 0 || chances > MAX_CHANCES_PER_UNIT) {
+			return { ok: false, message: `Las chances por unidad son un número entero de 0 a ${MAX_CHANCES_PER_UNIT}` };
 		}
 		for (const variantId of form.getAll(`variant.${key.slice('chances.'.length)}`)) entriesPerUnit[String(variantId)] = chances;
 	}

@@ -12,11 +12,28 @@ export interface ProviderCredentials {
 	readonly webhookSecret: string;
 }
 
+/**
+ * One line Mercado Pago charges for. The picture, description and category only describe the product to
+ * Checkout Pro, which decides whether to show them (odd/tasks/checkout-insights.md L11); each is optional.
+ */
+export interface ProviderCheckoutItem {
+	readonly id: string;
+	readonly title: string;
+	readonly quantity: number;
+	readonly unitPriceMinor: number;
+	readonly currency: string;
+	/** An absolute public https address (`isPublicHttpsUrl`); anything else is not sent. */
+	readonly pictureUrl?: string;
+	readonly description?: string;
+	readonly categoryId?: 'virtual_goods' | 'others';
+}
+
 export interface ProviderCheckoutRequest {
 	readonly orderReference: string;
 	readonly idempotencyKey: string;
-	readonly items: readonly { id: string; title: string; quantity: number; unitPriceMinor: number; currency: string }[];
-	readonly payer: { email: string; firstName: string; lastName: string; documentType: string; documentNumber: string };
+	readonly items: readonly ProviderCheckoutItem[];
+	/** Absent on a direct-link order: Mercado Pago asks whoever pays (odd/tasks/direct-raffle-checkout.md S1). */
+	readonly payer?: { email: string; firstName: string; lastName: string; documentType: string; documentNumber: string };
 	/** The account is a sandbox (test) account; Mercado Pago refuses real buyers there. */
 	readonly sandbox: boolean;
 	readonly returnUrls: { success: string; failure: string; pending: string };
@@ -52,6 +69,31 @@ export interface ProviderPayment {
 	readonly updatedAt: Date | null;
 	/** Payment transactions in the order; 0 while the buyer has not tried to pay. */
 	readonly attempts: number;
+	/**
+	 * The Mercado Pago operation number: the numeric Payments API id of the payment that took the money,
+	 * the number the account's activity shows (odd/tasks/order-buyer-data.md S2). Null while the order took none.
+	 */
+	readonly operationId: string | null;
+	/**
+	 * Who paid, read with the fees (odd/tasks/direct-raffle-checkout.md L6). Null when it is unknown: the
+	 * order took no money, it came from a search, or the payment read failed.
+	 */
+	readonly payer: ProviderPayer | null;
+}
+
+/** The payer as the provider reports it; any field it does not report is null. */
+export interface ProviderPayer {
+	readonly id: string | null;
+	readonly email: string | null;
+	readonly firstName: string | null;
+	readonly lastName: string | null;
+	/**
+	 * Where the name came from (odd/tasks/order-buyer-data.md S1): the payer, or the card holder (`card`), whose
+	 * whole name is the first name. Null when there is no name.
+	 */
+	readonly nameSource: 'payer' | 'card' | null;
+	readonly phone: string | null;
+	readonly identification: { readonly type: string; readonly number: string } | null;
 }
 
 export interface OrderSearch {
@@ -77,6 +119,23 @@ export const ORDER_ID = /^ORD[0-9A-Za-z]{1,60}$/;
 
 export function isOrderId(id: string): boolean {
 	return ORDER_ID.test(id);
+}
+
+/**
+ * Whether Mercado Pago can fetch an address: https, a domain name with a dot, never a local name or an IP
+ * literal (a product image is never served from a bare address, and a private one must not leave).
+ */
+export function isPublicHttpsUrl(value: string): boolean {
+	let url: URL;
+	try {
+		url = new URL(value);
+	} catch {
+		return false;
+	}
+	if (url.protocol !== 'https:' || url.username || url.password) return false;
+	const host = url.hostname.toLowerCase().replace(/\.$/, '');
+	if (host.startsWith('[') || /^[\d.]+$/.test(host) || !host.includes('.')) return false;
+	return !/(^|\.)(localhost|local|internal)$/.test(host);
 }
 
 /** The Orders search returns at most this many orders per page. */

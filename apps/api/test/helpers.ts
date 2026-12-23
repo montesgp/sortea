@@ -1,12 +1,13 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { createDatabase, eq, schema as s, type DatabaseHandle } from '@sortea/db';
+import { createDatabase, eq, schema as s, type BuyerSnapshot, type DatabaseHandle } from '@sortea/db';
 import { importGeoNames } from '@sortea/db/geonames';
 import { base32Encode, generateTotpSecret, parseKeyRing, sealSecret, signWebhook, totpCode, totpStep } from '@sortea/domain/server';
 import { inject } from 'vitest';
 import { buildApp } from '../src/app';
 import type { AppDeps } from '../src/context';
 import type { Beacon } from '../src/lib/drand';
+import type { GeoPlace } from '../src/lib/geo-ip';
 import { tokenHash, type Assurance } from '../src/lib/admin-auth';
 import { totpOwner } from '../src/lib/totp-confirmation';
 import { integrationOwner } from '../src/payments/integrations';
@@ -29,6 +30,8 @@ export interface TestContext {
 	files: { objects: Map<string, { bytes: Buffer; contentType: string }>; removed: string[]; waits: number[] };
 	/** The fake drand beacon (ADR 0026): it answers every round asked while `available`, and records them. */
 	beacon: FakeBeacon;
+	/** The fake geolocation (ADR 0028): places by address while `ready`, every address asked, and `failing` to make it throw. */
+	geo: FakeGeo;
 	/**
 	 * A session token for this user, as the sign-in returns it; the account is
 	 * created when missing. Defaults to an MFA session.
@@ -59,6 +62,7 @@ export async function createTestContext(
 	const media = { objects: new Map<string, { bytes: Buffer; contentType: string }>() };
 	const files = { objects: new Map<string, { bytes: Buffer; contentType: string }>(), removed: [] as string[], waits: [] as number[] };
 	const beacon: FakeBeacon = { available: true, asked: [], round: fakeBeacon };
+	const geo: FakeGeo = { ready: true, failing: false, places: new Map(), asked: [] };
 
 	const deps: AppDeps = {
 		config: {
@@ -110,6 +114,13 @@ export async function createTestContext(
 				return beacon.available ? beacon.round(round) : null;
 			}
 		},
+		geo: {
+			lookup(ip) {
+				geo.asked.push(ip);
+				if (geo.failing) throw new Error('geolocation failed');
+				return geo.ready ? (geo.places.get(ip) ?? null) : null;
+			}
+		},
 		// The grace before a replaced product file is deleted is recorded, not waited.
 		sleep: async (ms) => void files.waits.push(ms)
 	};
@@ -124,6 +135,7 @@ export async function createTestContext(
 		media,
 		files,
 		beacon,
+		geo,
 		async signAdmin(userId, email, assurance = 'mfa') {
 			await ensureFixtureUser(db, userId, email);
 			// Suites move the clock by days, so fixture sessions never expire; admin-sign-in.test.ts covers expiry.
@@ -139,6 +151,13 @@ export async function createTestContext(
 			await db.close();
 		}
 	};
+}
+
+export interface FakeGeo {
+	ready: boolean;
+	failing: boolean;
+	places: Map<string, GeoPlace>;
+	asked: string[];
 }
 
 export interface FakeBeacon {
@@ -399,7 +418,11 @@ export function webhookRequest(tenant: TenantFixture, orderId: string, secret = 
 	};
 }
 
-export async function orderByReference(ctx: TestContext, tenant: TenantFixture, reference: string) {
+/** An order placed through the checkout: a cart order, which always has its buyer, with an email, and its contact. */
+type CartOrderRow = typeof s.orders.$inferSelect & { buyer: BuyerSnapshot & { email: string }; contactId: string };
+
+export async function orderByReference(ctx: TestContext, tenant: TenantFixture, reference: string): Promise<CartOrderRow> {
 	const [order] = await ctx.db.withTenant(tenant.id, (tx) => tx.select().from(s.orders).where(eq(s.orders.reference, reference)));
-	return order!;
+	if (order && (!order.buyer?.email || !order.contactId)) throw new Error(`Order ${reference} is not a cart order with its buyer and contact`);
+	return order as CartOrderRow;
 }

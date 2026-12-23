@@ -52,7 +52,7 @@ async function expectProcessed(page: Page, reference: string) {
 	const notice = page.getByRole('status').filter({ hasText: DONE });
 	await expect(notice).toBeVisible();
 	await expect(notice.getByRole('link', { name: 'Seguir comprando' })).toHaveAttribute('href', '/tienda');
-	await expect(notice.getByRole('link', { name: 'Ver el estado de tu compra' })).toHaveAttribute('href', `/checkout/resultado?ref=${reference}`);
+	await expect(notice.getByRole('link', { name: 'Ver el estado de tu compra' })).toHaveAttribute('href', `/checkout/resultado?ref=${reference}&consulta=1`);
 	await expect(page.getByRole('button', { name: PAY_BUTTON }).and(page.locator(':enabled'))).toHaveCount(0);
 }
 

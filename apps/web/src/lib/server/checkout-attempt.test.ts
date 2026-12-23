@@ -37,6 +37,15 @@ describe('checkout attempt', () => {
 		expect(checkoutDone(cookies, B)).toBeNull();
 	});
 
+	// odd/tasks/direct-raffle-checkout.md S14: the receipt of an older purchase is still held by this browser.
+	it('links a done attempt to its receipt also when a later purchase was saved after it', () => {
+		const cookies = cookieJar();
+		markCheckoutDone(cookies, A, 'MG-AAAA1111');
+		saveReceipt(cookies, { reference: 'MG-AAAA1111', accessCode: 'X1' });
+		saveReceipt(cookies, { reference: 'MG-BBBB2222', accessCode: 'X2' });
+		expect(checkoutDone(cookies, A)).toEqual({ reason: 'done', reference: 'MG-AAAA1111' });
+	});
+
 	it('keeps the latest attempts first and only a few of them', () => {
 		const cookies = cookieJar();
 		const attempts = Array.from({ length: 7 }, () => newCheckoutAttempt());

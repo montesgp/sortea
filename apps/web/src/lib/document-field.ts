@@ -15,8 +15,9 @@ export interface DocumentField {
 
 const fields: Record<DocumentType, Omit<DocumentField, 'type'>> = {
 	DNI: { label: 'DNI', placeholder: 'Ej.: 30123456', hint: '7 u 8 números, sin puntos.', inputmode: 'numeric' },
-	// A mask, not a number: a valid CUIT would belong to someone.
-	CUIT: { label: 'CUIT', placeholder: 'Ej.: 20XXXXXXXXX', hint: '11 números, sin guiones: prefijo, DNI y dígito verificador.', inputmode: 'numeric' },
+	// A mask, not a number: a valid CUIT would belong to someone. A person's CUIT or CUIL is their DNI
+	// (odd/tasks/buyer-identity-dni.md S1), so the one option takes either.
+	CUIT: { label: 'CUIT/CUIL', placeholder: 'Ej.: 20XXXXXXXXX', hint: '11 números, sin guiones: prefijo, DNI y dígito verificador.', inputmode: 'numeric' },
 	PASSPORT: { label: 'Pasaporte', placeholder: 'Ej.: AAA123456', hint: 'Letras y números, sin espacios.', inputmode: 'text', autocapitalize: 'characters' }
 };
 

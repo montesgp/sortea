@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { imageRefSchema } from './catalog-admin';
+import { linksBlockSchema } from './links-page';
 import { youtubeUrlSchema } from './media';
 
 /**
@@ -17,7 +18,9 @@ const item = z.object({ title: text(80), body: text(400) });
 const brandSchema = z.object({
 	logo: imageRefSchema.nullable().default(null),
 	logoAlt: text(120),
-	tagline: text(160)
+	tagline: text(160),
+	/** Subtitle of the link page (/enlaces); without it the page shows the tagline (odd/tasks/link-page.md S4). */
+	linksSubtitle: optionalText(160)
 });
 
 const homeSchema = z.object({
@@ -109,6 +112,8 @@ export const cmsBlockSchemas = {
 	seo: seoSchema,
 	announcement: announcementSchema,
 	gallery: gallerySchema,
+	/** The link page's featured link, its badge and the order of the rest (odd/tasks/link-page.md S7, S8). */
+	links: linksBlockSchema,
 	'legal.terms': legalSchema,
 	'legal.privacy': legalSchema
 } as const;

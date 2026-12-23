@@ -37,12 +37,25 @@ describe('chances badge', () => {
 			'Con esta compra sumás +6 chances para Moto 0 km'
 		]);
 	});
+
+	// Owner feedback 2026-11-27 S2: /sorteo's cards use the same ticket, short, because the campaign is the page's title.
+	it('has a ticket form without the campaign, as a phrasing element that fits in a card', () => {
+		const { body } = render(ChancesBadge, { props: { count: 15, size: 'ticket' } });
+		const ticket = /<span[^>]*class="chances-badge ticket[^"]*"[^>]*>([\s\S]*)<\/span>/.exec(body);
+		expect(text(ticket?.[1] ?? '')).toBe('+15 chances');
+		expect(ticket?.[1]).toContain('<svg');
+		expect(body).not.toContain('para');
+		expect(text(render(ChancesBadge, { props: { count: 1, size: 'ticket' } }).body)).toBe('+1 chance');
+	});
 });
 
 describe('product card', () => {
 	it('highlights the chances one unit earns', () => {
 		const { body } = render(ProductCard, { props: { product: product([variant('m', 'Talle M')]), chances: chances({ m: 3 }) } });
 		expect(badges(body)).toEqual(['+3 chances para Honda Tornado 300 0 km']);
+		// The shop's ticket stays as it was (owner feedback 2026-11-27 S2): a paragraph with the icon and the campaign.
+		expect(body).toMatch(/<p class="chances-badge card[ "][^>]*><svg viewBox="0 0 24 24" aria-hidden="true"/);
+		expect(body).toMatch(/<span class="for[ "][^>]*>para Honda Tornado 300 0 km<\/span>/);
 	});
 
 	it('says "hasta" when the variants earn different chances', () => {

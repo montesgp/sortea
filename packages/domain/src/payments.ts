@@ -24,6 +24,38 @@ export const orderStatuses = [
 export type OrderStatus = (typeof orderStatuses)[number];
 
 /**
+ * Where an order came from (odd/tasks/direct-raffle-checkout.md S7): the shop's cart, with the buyer
+ * typed on the form, the direct link of the link page, which goes straight to Mercado Pago and
+ * learns the buyer from the payment, or the option chosen on /sorteo (odd/tasks/checkout-insights.md
+ * S1), which pays the same way. Orders placed before the chance selection had its own origin stay
+ * `direct_link`.
+ */
+export const orderOrigins = ['cart', 'direct_link', 'raffle_picker'] as const;
+export type OrderOrigin = (typeof orderOrigins)[number];
+export const orderOriginLabels: Record<OrderOrigin, string> = { cart: 'Carrito', direct_link: 'Enlace directo', raffle_picker: 'Selección de chances' };
+
+/**
+ * An order paid straight at Mercado Pago, without the buyer form: created without buyer or contact,
+ * which the payment's payer gives (ADR 0027). Every origin but the cart.
+ */
+export function isDirectOrigin(origin: OrderOrigin): origin is Exclude<OrderOrigin, 'cart'> {
+	return origin !== 'cart';
+}
+
+/** Shown for a direct-link order still waiting for its payment, whose buyer Mercado Pago has not given yet. */
+export const PENDING_BUYER_LABEL = 'Sin datos del comprador todavía';
+
+/**
+ * The buyer or contact of an order that is paid or holds coupons. A cart order has both from its
+ * creation and a direct-link order gets them from its payment before its chances
+ * (odd/tasks/direct-raffle-checkout.md S5), so a missing one is a broken invariant, never a state to show.
+ */
+export function ofPaidOrder<T>(value: T | null): T {
+	if (value === null) throw new Error('A paid order has no buyer or contact');
+	return value;
+}
+
+/**
  * Maps the `status` of a Mercado Pago order (Orders API, Checkout Pro) to the
  * internal vocabulary. The order status sums up its payments:
  *

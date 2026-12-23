@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { campaignScheduleIssues, type CampaignStatus } from './campaign';
+import { campaignScheduleIssues, MAX_CHANCES_PER_UNIT, type CampaignStatus } from './campaign';
 import { campaignVideoSchema, imageMediaRefSchema, videoRefSchema, youtubeVideoId } from './media';
 import { awardOrders, prizeMechanisms } from './quiniela';
 
@@ -124,7 +124,7 @@ const draftInstant = z.preprocess((value) => (value === '' || value === undefine
  * order. The time zone defaults to the organization's. Chances are per product
  * (0 = does not participate) and apply to all its variants, like the chances table.
  */
-const CHANCES_PER_UNIT = 'Las chances por unidad son un número entero de 0 a 100';
+const CHANCES_PER_UNIT = `Las chances por unidad son un número entero de 0 a ${MAX_CHANCES_PER_UNIT}`;
 
 export const campaignCreateSchema = z
 	.object({
@@ -155,7 +155,7 @@ export const campaignCreateSchema = z
 			})
 			.default({ minAge: 18, residency: 'República Argentina' }),
 		chancesPerProduct: z
-			.record(z.uuid(), z.number({ error: CHANCES_PER_UNIT }).int(CHANCES_PER_UNIT).min(0, CHANCES_PER_UNIT).max(100, CHANCES_PER_UNIT), {
+			.record(z.uuid(), z.number({ error: CHANCES_PER_UNIT }).int(CHANCES_PER_UNIT).min(0, CHANCES_PER_UNIT).max(MAX_CHANCES_PER_UNIT, CHANCES_PER_UNIT), {
 				error: (issue) => (issue.code === 'invalid_key' ? 'Elegí productos de tu catálogo' : undefined)
 			})
 			.default({}),

@@ -66,9 +66,11 @@ describe('chances form, expanded to every variant', () => {
 		expect(result).toEqual({ ok: true, entriesPerUnit: { manual: 15, 'remera-s': 10, 'remera-m': 10, 'remera-xl': 10, sticker: 0 } });
 	});
 
-	it('refuses values outside 0 to 100 or not whole', () => {
-		const message = 'Las chances por unidad son un número entero de 0 a 100';
-		for (const value of ['-1', '101', '2.5', 'diez']) {
+	// 150 since odd/tasks/raffle-upgrade-2026-12-23.md S2 (100 before).
+	it('refuses values outside 0 to 150 or not whole', () => {
+		expect(entriesPerUnitFromProductForm(form([['chances.p-remera', '150'], ['variant.p-remera', 'remera-s']]))).toEqual({ ok: true, entriesPerUnit: { 'remera-s': 150 } });
+		const message = 'Las chances por unidad son un número entero de 0 a 150';
+		for (const value of ['-1', '151', '2.5', 'diez']) {
 			expect(entriesPerUnitFromProductForm(form([['chances.p-remera', value], ['variant.p-remera', 'remera-s']]))).toEqual({ ok: false, message });
 		}
 	});

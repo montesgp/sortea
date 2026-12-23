@@ -33,6 +33,7 @@ const kpis = {
 	feesMinor: 400_000,
 	feesPendingPayments: 0,
 	expensesMinor: 1_450_000,
+	netSalesMinor: 9_100_000,
 	projectedNetMinor: 4_650_000
 };
 const balance = {
@@ -125,6 +126,30 @@ describe('cards (S1, S5)', () => {
 		expect(body).toContain('Gastos $ 14.500 De todas las campañas');
 		expect(body).toContain('Neto proyectado $ 46.500 Ventas − reintegros − comisiones − premios − gastos');
 		expect(body).toContain('Ventas aprobadas $ 95.000 19 órdenes pagadas');
+	});
+
+	it('shows the net sales: sales less refunds and Mercado Pago fees', () => {
+		expect(text(page(general()))).toContain('Ventas netas $ 91.000 Ventas − reintegros − comisiones');
+	});
+
+	// Three a row: what was sold and taken back, what is left, and the activity with the final net.
+	it('reads from the sales to the projected net', () => {
+		const labels = [...page(general()).matchAll(/<article class="panel card[^"]*"[^>]*><p class="muted small[^"]*"[^>]*>([^<]+)</g)].map((match) => match[1]);
+		expect(labels).toEqual([
+			'Ventas aprobadas',
+			'Reintegros',
+			'Comisiones de Mercado Pago',
+			'Ventas netas',
+			'Premios comprometidos',
+			'Gastos',
+			'Neto proyectado',
+			'Pagos pendientes',
+			'Participantes'
+		]);
+	});
+
+	it('gives the scope button the height of the selector', () => {
+		expect(page(general())).toMatch(/<button class="button secondary"[^>]*>Ver<\/button>/);
 	});
 
 	it('counts the payments still without a reported fee', () => {
@@ -258,5 +283,75 @@ describe('coupons running low (S4)', () => {
 			expect(html).not.toContain(`null ${message}`);
 			expect(html).toContain('2 Órdenes pagadas sin stock suficiente');
 		}
+	});
+
+	// Owner, 2026-11-29 (odd/tasks/checkout-insights.md L6): «21Diferencias críticas de conciliación sin resolver», the count stuck to the text.
+	it('keeps a space between the count and the message, as the browser reads it', () => {
+		const alerts = [{ kind: 'reconciliation', count: 21, message: 'Diferencias críticas de conciliación sin resolver' }];
+		const html = page({ ...general(), overview: { ...general().overview, alerts } });
+		const notice = /<p class="notice error[^"]*"[^>]*>([\s\S]*?)<\/p>/.exec(html)?.[1] ?? '';
+		expect(notice.replace(/<!--[\s\S]*?-->/g, '').replace(/<[^>]+>/g, '')).toBe('21 Diferencias críticas de conciliación sin resolver');
+	});
+});
+
+// odd/tasks/order-buyer-data.md S5, L4: each recent order says what its time is and opens the order.
+describe('recent activity (S5)', () => {
+	const row = (id: string, reference: string, status: string, at: string) => ({ id, reference, status, totalMinor: 550_000, buyer: 'Juana P.', at });
+	const recent = [
+		row('o1', 'TD-1', 'expired', '2026-11-26T21:43:00.000Z'),
+		row('o2', 'TD-2', 'paid', '2026-11-26T21:20:00.000Z'),
+		row('o3', 'TD-3', 'pending_payment', '2026-11-26T21:10:00.000Z'),
+		row('o4', 'TD-4', 'refunded', '2026-11-26T21:05:00.000Z'),
+		row('o5', 'TD-5', 'payment_failed', '2026-11-26T21:00:00.000Z'),
+		row('o6', 'TD-6', 'charged_back', '2026-11-26T20:55:00.000Z')
+	];
+	const items = () => {
+		const data = general();
+		const html = page({ ...data, overview: { ...data.overview, recent } });
+		return [...html.matchAll(/<ul class="recent[^"]*">([\s\S]*?)<\/ul>/g)][0]![1]!.split('</li>').slice(0, -1);
+	};
+
+	it('labels each time by what happened to the order', () => {
+		expect(items().map((item) => text(item))).toEqual([
+			'TD-1 Juana P. · Venció 26/11/2026 18:43 Vencida $ 5.500',
+			'TD-2 Juana P. · Pagado 26/11/2026 18:20 Pagada $ 5.500',
+			'TD-3 Juana P. · Creado 26/11/2026 18:10 Esperando pago $ 5.500',
+			'TD-4 Juana P. · Reintegrado 26/11/2026 18:05 Reintegrada $ 5.500',
+			'TD-5 Juana P. · Pago rechazado 26/11/2026 18:00 Pago rechazado $ 5.500',
+			'TD-6 Juana P. · Contracargo 26/11/2026 17:55 Contracargo $ 5.500'
+		]);
+	});
+
+	it('links each order to its detail', () => {
+		expect(items().map((item) => /<a [^>]*href="([^"]+)"[^>]*>TD-\d<\/a>/.exec(item)?.[1])).toEqual(['/admin/pedidos/o1', '/admin/pedidos/o2', '/admin/pedidos/o3', '/admin/pedidos/o4', '/admin/pedidos/o5', '/admin/pedidos/o6']);
+	});
+});
+
+// odd/tasks/buyer-identity-dni.md S4: each bar of the 14-day chart tells its day's sales and amount, on hover and on focus.
+describe('daily sales chart (S4)', () => {
+	const daily = [
+		{ day: '2026-11-14', totalMinor: 0, orders: 0 },
+		{ day: '2026-11-15', totalMinor: 550_000, orders: 1 },
+		{ day: '2026-11-16', totalMinor: 125_000_000, orders: 23 }
+	];
+	const bars = () => {
+		const data = general();
+		const html = page({ ...data, overview: { ...data.overview, daily } });
+		return [...html.matchAll(/<g class="bar[^"]*"([^>]*)>/g)].map((match) => match[1]!);
+	};
+
+	it('names each bar by its day, its number of sales and its amount', () => {
+		expect(bars().map((attributes) => /aria-label="([^"]*)"/.exec(attributes)?.[1])).toEqual([
+			'14/11/2026: 0 ventas, $ 0',
+			'15/11/2026: 1 venta, $ 5.500',
+			'16/11/2026: 23 ventas, $ 1.250.000'
+		]);
+	});
+
+	it('lets the keyboard reach each bar, and shows no tooltip until one is pointed at', () => {
+		expect(bars()).toHaveLength(3);
+		for (const attributes of bars()) expect(attributes).toContain('tabindex="0"');
+		const data = general();
+		expect(page({ ...data, overview: { ...data.overview, daily } })).not.toContain('class="tip');
 	});
 });

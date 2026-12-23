@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { MAX_CHANCES_PER_UNIT } from '@sortea/domain';
 	import DateField from '#lib/components/DateField.svelte';
 	import TextArea from '#lib/components/TextArea.svelte';
 	import type { NewCampaignField } from '#lib/campaign-form.js';
@@ -110,7 +111,7 @@
 							name="chances.{product.id}"
 							type="number"
 							min="0"
-							max="100"
+							max={MAX_CHANCES_PER_UNIT}
 							step="1"
 							inputmode="numeric"
 							defaultValue={values?.chances?.[product.id] ?? '0'}

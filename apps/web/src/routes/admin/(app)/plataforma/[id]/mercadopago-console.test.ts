@@ -128,6 +128,21 @@ describe('Mercado Pago actions (S4-S6)', () => {
 		expect(result).toEqual({ action: 'mercadopago', ok: true, message: 'Cuenta conectada: Mercado Pago confirmó las credenciales y ya se puede cobrar.' });
 	});
 
+	// A refusal keeps what the admin typed (owner feedback 2026-11-19): the environment and the public key come
+	// back from the server; the access token and the webhook secret never do, the browser keeps them.
+	it('a refused connection returns the reason, the role, the environment and the public key, never the secrets', async () => {
+		adminApi.mockResolvedValue({ ok: false, status: 400, message: 'Mercado Pago rechazó el access token', details: null });
+		const result = await actions.mercadopago!(
+			postEvent('mercadopago', { role: 'backup', mode: 'production', accessToken: 'APP_USR-secret-token', webhookSecret: 'whsec-0123456789abcdef', publicKey: ' APP_USR-public ' })
+		);
+		expect(result).toEqual({
+			status: 400,
+			data: { action: 'mercadopago', ok: false, message: 'Mercado Pago rechazó el access token', role: 'backup', mode: 'production', publicKey: 'APP_USR-public' }
+		});
+		expect(JSON.stringify(result)).not.toContain('secret-token');
+		expect(JSON.stringify(result)).not.toContain('whsec');
+	});
+
 	it('verifies the account it is asked for and reports its result on that account', async () => {
 		adminApi.mockResolvedValue({ ok: true, status: 200, data: organization([account(PRINCIPAL, 'principal'), account(BACKUP, 'backup')]) });
 		const verified = await actions.verify!(postEvent('verify', { integrationId: BACKUP }));
@@ -287,6 +302,20 @@ describe('Mercado Pago tab layout (S4)', () => {
 		for (const field of ['name="mode"', 'name="accessToken"', 'name="webhookSecret"']) expect(slot).toContain(field);
 		expect(text(slot)).toContain('Conectar cuenta de respaldo');
 		expect(text(slot)).not.toContain('Usar como principal');
+	});
+
+	it('after a refusal the connect form keeps the environment and the public key, with the secret fields empty', () => {
+		const html = renderPage(organization([]), { action: 'mercadopago', ok: false, message: 'Mercado Pago rechazó el access token', role: 'principal', mode: 'production', publicKey: 'APP_USR-public' });
+		expect(text(html)).toContain('Mercado Pago rechazó el access token');
+		expect(html).toMatch(/<option value="production" selected[^>]*>Producción<\/option>/);
+		expect(html).toMatch(/id="publicKey"[^>]*value="APP_USR-public"/);
+		expect(html).not.toMatch(/name="accessToken"[^>]*value="[^"]+"/);
+		expect(html).not.toMatch(/name="webhookSecret"[^>]*value="[^"]+"/);
+	});
+
+	it('a refusal of the backup connection does not fill the principal form', () => {
+		const html = renderPage(organization([account(PRINCIPAL, 'principal')]), { action: 'mercadopago', ok: false, message: 'x', role: 'backup', mode: 'production', publicKey: 'APP_USR-public' });
+		expect(html).toMatch(/id="publicKey-backup"[^>]*value="APP_USR-public"/);
 	});
 
 	it('without any account it offers the first connection only', () => {

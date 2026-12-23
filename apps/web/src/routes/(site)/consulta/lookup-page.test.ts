@@ -90,10 +90,48 @@ describe('lookup by document (S4, S5)', () => {
 		expect(select).toContain('name="documentType"');
 		expect([...select.matchAll(/<option value="([A-Z]+)"[^>]*>([^<]+)</g)].map((match) => [match[1], match[2]])).toEqual([
 			['DNI', 'DNI'],
-			['CUIT', 'CUIT'],
+			['CUIT', 'CUIT/CUIL'],
 			['PASSPORT', 'Pasaporte']
 		]);
 		expect(numberInput(html)).toContain('name="documentNumber"');
 		expect(numberInput(html)).toMatch(/\brequired\b/);
+	});
+});
+
+// odd/tasks/direct-raffle-checkout.md S11 (L9, L10): a direct-link buyer without email gets no code.
+// The page always offers the organization's WhatsApp, whatever was typed and whatever the API said,
+// so it never tells who bought; it is left out only when the organization has no WhatsApp.
+describe('lookup help by WhatsApp (S11)', () => {
+	const site = (whatsapp?: string) => ({ organization: { name: 'Taller Demo', timezone: 'America/Argentina/Buenos_Aires' }, contact: whatsapp ? { whatsapp } : {} });
+	const pageWith = (whatsapp: string | undefined, form: unknown = null) => render(LookupPage, { props: { data: { site: site(whatsapp) }, form } as never }).body;
+	const message = 'Hola, pagué desde el enlace del sorteo y no me llega el código para consultar mis compras. Les paso mi documento para que las revisen:';
+	const forms = [
+		null,
+		{ step: 'start', message: 'Ingresá tu número de documento' },
+		{ step: 'verify', challengeId: 'c1', message: 'Si el documento tiene compras registradas, enviamos un código de 6 dígitos a cada email que usaste al comprar.' },
+		{ step: 'verify', challengeId: 'c1', error: 'El código no es válido' },
+		{ step: 'receipt', message: 'No encontramos esa compra' }
+	];
+
+	it('shows the line with the prefilled WhatsApp message in every step and answer', () => {
+		for (const form of forms) {
+			const html = pageWith('+54 9 11 2345-6789', form);
+			expect(text(html)).toContain('¿Pagaste desde el enlace del sorteo y no te llega el código? Escribinos por WhatsApp');
+			expect(html).toContain(`href="https://wa.me/5491123456789?text=${encodeURIComponent(message)}"`);
+		}
+	});
+
+	it('is the same whatever document was typed', () => {
+		const line = (form: unknown) => /<p class="help[^"]*"[\s\S]*?<\/p>/.exec(pageWith('+54 9 11 2345-6789', form))?.[0];
+		expect(line({ step: 'start', message: 'x', documentNumber: '30123456' })).toBe(line({ step: 'start', message: 'x', documentNumber: '99999999' }));
+		expect(line(null)).toBeDefined();
+	});
+
+	it('is left out when the organization has no WhatsApp', () => {
+		for (const form of forms) {
+			const html = pageWith(undefined, form);
+			expect(text(html)).not.toContain('no te llega el código');
+			expect(html).not.toContain('wa.me');
+		}
 	});
 });

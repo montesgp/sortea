@@ -84,8 +84,29 @@ describe('social links (S8, feedback 2026-10-18)', () => {
 		}
 	});
 
-	it('the public site only ever sees valid links of the four networks', () => {
+	it('the public site only ever sees valid links of the known networks', () => {
 		expect(publicSocial({ instagram: 'https://instagram.com/a', tiktok: 'javascript:alert(1)', other: 'https://x.test' } as never)).toEqual({ instagram: 'https://instagram.com/a' });
+	});
+
+	// odd/tasks/link-page.md S3: YouTube Shorts is a network of its own, right after YouTube.
+	it('lists YouTube Shorts right after YouTube', () => {
+		expect(socialNetworks).toEqual({ instagram: 'Instagram', tiktok: 'TikTok', youtube: 'YouTube', youtubeShorts: 'YouTube Shorts', facebook: 'Facebook' });
+	});
+
+	it('keeps an https youtube.com or youtu.be link for YouTube Shorts and publishes it', () => {
+		expect(socialLinksSchema.parse({ youtubeShorts: ' https://www.youtube.com/@TallerDemoEjemplo/shorts ' })).toEqual({ youtubeShorts: 'https://www.youtube.com/@TallerDemoEjemplo/shorts' });
+		expect(socialLinksSchema.parse({ youtubeShorts: 'https://youtu.be/abc' })).toEqual({ youtubeShorts: 'https://youtu.be/abc' });
+		expect(publicSocial({ youtubeShorts: 'https://www.youtube.com/@TallerDemoEjemplo/shorts' })).toEqual({ youtubeShorts: 'https://www.youtube.com/@TallerDemoEjemplo/shorts' });
+		expect(publicSocial({ youtubeShorts: 'https://www.tiktok.com/@tallerdemo.ejemplo' })).toEqual({});
+	});
+
+	it('refuses a YouTube Shorts link that is not https on youtube.com or youtu.be, naming the network', () => {
+		for (const value of ['http://www.youtube.com/@x/shorts', 'https://www.tiktok.com/@x', 'https://youtube.com.evil.test/x', 'youtube.com/@x/shorts']) {
+			const result = socialLinksSchema.safeParse({ youtubeShorts: value });
+			expect(result.success, value).toBe(false);
+			expect(result.error?.issues[0]?.path).toEqual(['youtubeShorts']);
+			expect(result.error?.issues[0]?.message).toBe('Pegá el enlace completo de tu perfil de YouTube Shorts, empezando por https://');
+		}
 	});
 });
 

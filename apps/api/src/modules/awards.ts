@@ -13,6 +13,7 @@ import {
 	maskEmail,
 	maskHolderName,
 	matchQuinielaDraw,
+	ofPaidOrder,
 	padEntryNumber,
 	parseManifest,
 	quinielaConfirmInputSchema,
@@ -272,7 +273,7 @@ export async function maskedHolders(tx: Tx, campaignId: string): Promise<Map<num
 		.from(s.participationEntries)
 		.innerJoin(s.orders, eq(s.orders.id, s.participationEntries.orderId))
 		.where(eq(s.participationEntries.campaignId, campaignId));
-	return new Map(rows.map((row) => [row.entryNumber, { id: row.id, status: row.status, maskedName: maskHolderName(row.buyer.firstName, row.buyer.lastName) }]));
+	return new Map(rows.map((row) => [row.entryNumber, { id: row.id, status: row.status, maskedName: holderName(row.buyer) }]));
 }
 
 export const appDrawMessages = {
@@ -557,7 +558,13 @@ async function awardBoard(tx: Tx, admin: AdminContext, campaignId: string) {
 							holder: contact
 								? showPii
 									? { name: `${contact.firstName} ${contact.lastName}`, email: contact.email, phone: contact.phone, location: holderLocation(buyer, true) }
-									: { name: `${contact.firstName} ${contact.lastName.slice(0, 1)}.`, email: maskEmail(contact.email), phone: null, location: holderLocation(buyer, false) }
+									: {
+											name: `${contact.firstName} ${contact.lastName.slice(0, 1)}.`,
+											// A direct-link payer Mercado Pago gave no email for has none (odd/tasks/direct-raffle-checkout.md S6).
+											email: contact.email ? maskEmail(contact.email) : null,
+											phone: null,
+											location: holderLocation(buyer, false)
+										}
 								: null,
 							fulfillment: fulfillment
 								? {
@@ -573,6 +580,12 @@ async function awardBoard(tx: Tx, admin: AdminContext, campaignId: string) {
 			})
 		}))
 	};
+}
+
+/** The masked name of a coupon's holder: an order that holds coupons always has its buyer (`ofPaidOrder`). */
+export function holderName(buyer: BuyerSnapshot | null): string {
+	const { firstName, lastName } = ofPaidOrder(buyer);
+	return maskHolderName(firstName, lastName);
 }
 
 /** Where the winning order's buyer lives (S7); without PII permission only the province. */

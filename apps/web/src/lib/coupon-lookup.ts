@@ -15,7 +15,8 @@ export interface CouponLookup {
 	/** The current round's published manifest and the coupon's status in it; null while it is not published. */
 	manifest: { round: number; status: 'eligible' | 'void' | null } | null;
 	awards: { prize: string; position: number; slot: number; round: number; role: 'winner' | 'alternate'; rank: number; status: string }[];
-	identity: { visibility: 'shown'; name: string; city: string | null; chances: number } | { visibility: 'not_applicable' };
+	/** Name and chances only: the stream never shows the city (direct-raffle-checkout S25). */
+	identity: { visibility: 'shown'; name: string; chances: number } | { visibility: 'not_applicable' };
 }
 
 /** GET /admin/campaigns/:id/coupon-lookup/context */
@@ -37,7 +38,7 @@ export interface LookupView {
 	coupon: string;
 	headline: string;
 	prize: string | null;
-	identity: { name: string; place: string | null; chances: string } | null;
+	identity: { name: string; chances: string } | null;
 	note: string | null;
 }
 
@@ -70,7 +71,6 @@ export function lookupView(result: CouponLookup): LookupView {
 		result.identity.visibility === 'shown'
 			? {
 					name: result.identity.name,
-					place: result.identity.city ? `de ${result.identity.city}` : null,
 					chances: result.identity.chances === 1 ? '1 chance obtenida' : `${result.identity.chances} chances obtenidas`
 				}
 			: null;

@@ -249,6 +249,12 @@ export function acceptsParticipations(
  * the authorized modality allows it (FR-CAMP-05); buying more never implies
  * more chances unless the approved rules say so.
  */
+/**
+ * The most chances one unit of a product can give (odd/tasks/raffle-upgrade-2026-12-23.md S2; 100 before). The
+ * admin's chances table, the campaign form and `client:load --with-chances` all stop here.
+ */
+export const MAX_CHANCES_PER_UNIT = 150;
+
 export interface EntryAllocationRule {
 	readonly mode: 'per_unit';
 	/** Entries granted per purchased unit, keyed by variant id. */

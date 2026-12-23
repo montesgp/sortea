@@ -1,10 +1,12 @@
-import { and, asc, count, countDistinct, createCampaign, desc, eq, gt, gte, inArray, lt, or, publishOpsEvent, schema as s, sql, sum, type SQL, type Tx } from '@sortea/db';
+import { and, asc, count, countDistinct, createCampaign, desc, eq, gt, gte, inArray, lt, ne, or, publishOpsEvent, schema as s, sql, sum, type BuyerSnapshot, type SQL, type Tx } from '@sortea/db';
 import {
+	MAX_CHANCES_PER_UNIT,
 	allowedTransitions,
 	approvalSatisfied,
 	awardOrders,
 	balanceIsFinal,
 	buildManifest,
+	buyerNameSchema,
 	campaignCreateSchema,
 	campaignResult,
 	campaignVideoSchema,
@@ -14,12 +16,15 @@ import {
 	couponsRunningLow,
 	decideRuleChange,
 	defaultEntryDigits,
+	documentSearch,
 	entriesPerUnitFromInput,
 	expenseCategories,
 	isCalendarDate,
 	maskDocument,
 	maskEmail,
+	netSales,
 	orderStatuses,
+	PENDING_BUYER_LABEL,
 	prizesCount,
 	prizesEditable,
 	publicContact,
@@ -34,11 +39,13 @@ import {
 import { hashManifest, sha256Hex } from '@sortea/domain/server';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { actorType, requireAdmin, type AdminContext } from '../lib/admin-context';
+import { actorType, isPlatformAdmin, requireAdmin, type AdminContext } from '../lib/admin-context';
 import { audit } from '../lib/audit';
+import { checkoutContextView } from '../lib/checkout-context';
 import { campaignGate, demoPayments, latestRuleVersion, lockedRuleVersion, ORDER_TTL_MINUTES, reservedCoupons } from '../lib/campaign-state';
 import { ApiError, notFound, parse } from '../lib/errors';
 import { assertOwnMedia } from '../lib/media';
+import { accountOf, assertNobodyPaid, deleteOrder, deletionBlocker, deletionBlockers, followContactName } from '../lib/order-manage';
 import { saveSocial, saveWhatsApp } from '../lib/organization-contact';
 import { appDrawCandidateCount, appDrawState, appDrawUnits, appPrizeUnits, campaignDateTime, publishedRounds, unresolvedAwardSlots, vacantSlots } from './awards';
 import { videoChange } from './catalog-admin';
@@ -99,19 +106,60 @@ const PLAIN = 'aaaaeeeeiiiioooouuuunc';
 const fold = (value: SQL) => sql`translate(lower(${value}), ${ACCENTED}, ${PLAIN})`;
 
 /**
+ * "Juana P." in lists; a direct-link order waiting for its payment has no buyer yet (odd/tasks/direct-raffle-checkout.md S1),
+ * and a Mercado Pago payer may come without a name.
+ */
+function listedBuyer(buyer: BuyerSnapshot | null): string {
+	if (!buyer) return PENDING_BUYER_LABEL;
+	const { firstName, lastName } = maskedName(buyer);
+	return [firstName, lastName].filter(Boolean).join(' ') || 'Sin nombre';
+}
+
+/**
+ * The name as lists and admins without `orders.pii` see it: the first name and the last name's initial.
+ * A card holder's name is whole in the first name (odd/tasks/order-buyer-data.md S1), so its first word
+ * is the first name and the next one gives the initial.
+ */
+function maskedName(buyer: BuyerSnapshot): { firstName: string; lastName: string } {
+	const [firstName = '', ...rest] = buyer.nameSource === 'card' ? buyer.firstName.split(' ') : [buyer.firstName];
+	const initial = (buyer.nameSource === 'card' ? rest.join(' ') : buyer.lastName).slice(0, 1);
+	return { firstName, lastName: initial ? `${initial}.` : '' };
+}
+
+/** The masked email in lists; empty when there is none: no buyer yet, or a Mercado Pago payer who gave no email (S6). */
+function listedEmail(buyer: BuyerSnapshot | null): string {
+	return buyer?.email ? maskEmail(buyer.email) : '';
+}
+
+/**
  * Orders matching the list search (S4): the reference for every admin; the buyer's
  * first name, last name, full name or email only with `orders.pii` (ADR 0010), so
- * nobody else can confirm a stranger's email by trial.
+ * nobody else can confirm a stranger's email by trial. With it too, a DNI, CUIT or CUIL
+ * finds the orders of the contact holding that identifier (odd/tasks/direct-raffle-checkout.md S12); a
+ * person's CUIT or CUIL finds their DNI (odd/tasks/buyer-identity-dni.md S2).
+ * An exact Mercado Pago operation number finds its order for every admin: it is no buyer data
+ * (odd/tasks/order-buyer-data.md S2).
  */
 function orderSearch(term: string, withBuyer: boolean) {
 	const pattern = `%${term.replace(/[%_]/g, '').replace(/\s+/g, ' ')}%`;
 	const byReference = sql`${s.orders.reference} ilike ${pattern}`;
-	if (!withBuyer) return byReference;
+	const byOperation = /^\d{1,20}$/.test(term)
+		? sql`${s.orders.id} in (select ${s.payments.orderId} from ${s.payments} where ${s.payments.providerOperationId} = ${term})`
+		: undefined;
+	if (!withBuyer) return or(byReference, byOperation);
 	const like = fold(sql`${pattern}`);
 	const first = sql`(${s.orders.buyer} ->> 'firstName')`;
 	const last = sql`(${s.orders.buyer} ->> 'lastName')`;
+	const documents = documentSearch(term);
+	const byDocument = documents.length
+		? sql`${s.orders.contactId} in (select ${s.contactIdentifiers.contactId} from ${s.contactIdentifiers} where ${or(
+				...documents.map((document) => and(eq(s.contactIdentifiers.documentType, document.type), eq(s.contactIdentifiers.documentNumber, document.number)))
+			)})`
+		: undefined;
 	return or(
 		byReference,
+		byOperation,
+		byDocument,
 		sql`${fold(first)} like ${like}`,
 		sql`${fold(last)} like ${like}`,
 		sql`${fold(sql`${first} || ' ' || ${last}`)} like ${like}`,
@@ -167,7 +215,7 @@ const rulesBody = z.object({
 	/** Optional when a version exists: the chances table saves without retyping the text. */
 	bodyMarkdown: z.string().trim().min(20).max(50_000).optional(),
 	eligibility: z.object({ minAge: z.number().int().min(16).max(99), residency: z.string().max(120), excluded: z.array(z.string().max(200)).max(20) }).optional(),
-	entriesPerUnit: z.record(z.uuid(), z.number().int().min(0).max(100)).optional(),
+	entriesPerUnit: z.record(z.uuid(), z.number().int().min(0).max(MAX_CHANCES_PER_UNIT)).optional(),
 	maxEntriesPerIdentity: z.number().int().min(1).max(100_000).nullable().optional(),
 	announcement: z.string().trim().max(2000).optional()
 });
@@ -195,7 +243,9 @@ export async function adminRoutes(app: FastifyInstance) {
 			user: { id: admin.identity.userId, email: admin.identity.email, alias: admin.identity.alias, assurance: admin.identity.assurance },
 			role: admin.role,
 			permissions: admin.permissions,
-			organization: { name: admin.tenant.name, slug: admin.tenant.slug, status: admin.tenant.status, timezone: admin.tenant.timezone, currency: admin.tenant.currency }
+			// Platform staff, whatever role they also hold here: the panel links them to the platform console (checkout-insights S6).
+			platformAdmin: admin.role === 'platform_superadmin' || (await isPlatformAdmin(request, admin.identity.userId)),
+			organization: { id: admin.tenant.id, name: admin.tenant.name, slug: admin.tenant.slug, status: admin.tenant.status, timezone: admin.tenant.timezone, currency: admin.tenant.currency }
 		};
 	});
 
@@ -259,6 +309,9 @@ export async function adminRoutes(app: FastifyInstance) {
 					.offset((query.page - 1) * pageSize),
 				tx.select({ value: count() }).from(s.orders).where(filters)
 			]);
+			// The owner deletes from the list (odd/tasks/owner-feedback-2026-11-27.md S1): one query tells the page's
+			// rows that can go, and why an expired one stays. Mercado Pago is asked only when deleting.
+			const blockers = admin.permissions.includes('orders.manage') ? await deletionBlockers(tx, rows) : null;
 			return {
 				orders: rows.map((order) => ({
 					id: order.id,
@@ -267,12 +320,16 @@ export async function adminRoutes(app: FastifyInstance) {
 					totalMinor: order.totalMinor,
 					currency: order.currency,
 					deliveryMethod: order.deliveryMethod,
-					buyer: `${order.buyer.firstName} ${order.buyer.lastName.slice(0, 1)}.`,
-					email: maskEmail(order.buyer.email),
+					// Carrito or Enlace directo, and whether nothing could be sent for lack of an email (S6, S7).
+					origin: order.origin,
+					buyerEmailMissing: order.buyerEmailMissing,
+					buyer: listedBuyer(order.buyer),
+					email: listedEmail(order.buyer),
 					// The province is coarse enough for lists; the city stays in the detail (S7).
-					province: order.buyer.province ?? null,
+					province: order.buyer?.province ?? null,
 					createdAt: order.createdAt,
-					paidAt: order.paidAt
+					paidAt: order.paidAt,
+					...(blockers ? deletionFields(order.status, blockers.get(order.id) ?? null) : {})
 				})),
 				page: query.page,
 				pageSize,
@@ -285,6 +342,9 @@ export async function adminRoutes(app: FastifyInstance) {
 		const admin = await requireAdmin(request, 'orders.view');
 		const { id } = parse(idParams, request.params);
 		const showPii = admin.permissions.includes('orders.pii');
+		// The purchase context (address, location, browser) is for platform staff only, never the organization's
+		// roles, owners included (odd/tasks/checkout-insights.md S2, L3).
+		const showContext = await isPlatformAdmin(request, admin.identity.userId);
 		return deps.db.withTenant(admin.tenant.id, async (tx) => {
 			const [order] = await tx.select().from(s.orders).where(eq(s.orders.id, id));
 			if (!order) throw notFound('Orden');
@@ -292,7 +352,7 @@ export async function adminRoutes(app: FastifyInstance) {
 				tx.select().from(s.orderItems).where(eq(s.orderItems.orderId, id)),
 				tx.select().from(s.payments).where(eq(s.payments.orderId, id)).orderBy(asc(s.payments.createdAt)),
 				tx.select().from(s.participationEntries).where(eq(s.participationEntries.orderId, id)).orderBy(asc(s.participationEntries.entryNumber)),
-				tx.select().from(s.contactIdentifiers).where(eq(s.contactIdentifiers.contactId, order.contactId)),
+				order.contactId ? tx.select().from(s.contactIdentifiers).where(eq(s.contactIdentifiers.contactId, order.contactId)) : [],
 				// Every consent stored with the order, including a `winner_publicity` decision recorded before S3 (owner-feedback-2026-11-14).
 				tx.select().from(s.contactConsents).where(eq(s.contactConsents.orderId, id))
 			]);
@@ -300,6 +360,9 @@ export async function adminRoutes(app: FastifyInstance) {
 				? await tx.select({ entryDigits: s.campaigns.entryDigits, title: s.campaigns.title }).from(s.campaigns).where(eq(s.campaigns.id, order.campaignId))
 				: [];
 			const canResend = await resendable(tx, order);
+			const deletionReason = admin.permissions.includes('orders.manage') ? await deletionBlocker(tx, order) : undefined;
+			// The same person's other purchases identify them across receipts: buyer data (S13, ADR 0010).
+			const person = showPii && order.contactId ? await personPurchases(tx, order.contactId, order.id) : null;
 			if (showPii) {
 				await audit(tx, { organizationId: admin.tenant.id, actorType: actorType(admin), actorId: admin.identity.userId, action: 'order.pii_viewed', targetType: 'order', targetId: id });
 			}
@@ -314,28 +377,40 @@ export async function adminRoutes(app: FastifyInstance) {
 				deliveryMethod: order.deliveryMethod,
 				createdAt: order.createdAt,
 				paidAt: order.paidAt,
+				origin: order.origin,
+				/** Paid without an email to send the purchase to: nothing was sent (S6). */
+				buyerEmailMissing: order.buyerEmailMissing,
 				piiVisible: showPii,
-				buyer: showPii
-					? {
-							...order.buyer,
-							province: order.buyer.province ?? null,
-							city: order.buyer.city ?? null,
-							document: identifier ? `${identifier.documentType} ${identifier.documentNumber}` : null,
-							address: order.deliveryAddress
-						}
-					: {
-							firstName: order.buyer.firstName,
-							lastName: `${order.buyer.lastName.slice(0, 1)}.`,
-							email: maskEmail(order.buyer.email),
-							phone: null,
-							province: order.buyer.province ?? null,
-							city: null,
-							document: identifier ? `${identifier.documentType} ${maskDocument(identifier.documentNumber)}` : null,
-							address: null
-						},
+				/** A direct-link order waiting for its payment has none yet (S1); the owner sets a name only on one that has (S3). */
+				hasBuyer: order.buyer !== null,
+				// Where a direct-link name came from is no buyer data, so every admin sees it (odd/tasks/order-buyer-data.md S1).
+				buyer: !order.buyer
+					? { firstName: PENDING_BUYER_LABEL, lastName: '', email: '', phone: null, province: null, city: null, document: null, address: null }
+					: showPii
+						? {
+								...order.buyer,
+								nameSource: order.buyer.nameSource ?? null,
+								email: order.buyer.email ?? '',
+								province: order.buyer.province ?? null,
+								city: order.buyer.city ?? null,
+								document: identifier ? `${identifier.documentType} ${identifier.documentNumber}` : null,
+								address: order.deliveryAddress
+							}
+						: {
+								...maskedName(order.buyer),
+								nameSource: order.buyer.nameSource ?? null,
+								email: listedEmail(order.buyer),
+								phone: null,
+								province: order.buyer.province ?? null,
+								city: null,
+								document: identifier ? `${identifier.documentType} ${maskDocument(identifier.documentNumber)}` : null,
+								address: null
+							},
 				items: items.map((item) => ({ name: item.name, kind: item.kind, quantity: item.quantity, unitPriceMinor: item.unitPriceMinor, lineTotalMinor: item.lineTotalMinor })),
 				payments: payments.map((payment) => ({
 					providerPaymentId: payment.providerPaymentId,
+					/** The Mercado Pago operation number, to find the payment in the account's activity (S2); null until known. */
+					operationId: payment.providerOperationId,
 					status: payment.status,
 					statusDetail: payment.statusDetail,
 					amountMinor: payment.amountMinor,
@@ -348,8 +423,97 @@ export async function adminRoutes(app: FastifyInstance) {
 				campaignTitle: campaign?.title ?? null,
 				consents: consents.map((consent) => ({ purpose: consent.purpose, granted: consent.granted, policyVersion: consent.policyVersion, recordedAt: consent.recordedAt })),
 				/** Whether its purchase email can be sent again, with `orders.resend` (odd/tasks/checkout-two-steps.md S5). */
-				resendable: canResend
+				resendable: canResend,
+				/** Whether the owner may delete it, or why not (odd/tasks/order-buyer-data.md S4); null without `orders.manage`. */
+				deletion: deletionReason === undefined ? null : { allowed: deletionReason === null, reason: deletionReason },
+				/** The buyer's other orders and every chance they hold, only with `orders.pii`; null otherwise (S13). */
+				person,
+				/** How the buyer reached the payment, only for platform admins; null otherwise or when not recorded (checkout-insights S2). */
+				checkoutContext: showContext ? await checkoutContextView(tx, order.id) : null
 			};
+		});
+	});
+
+	/**
+	 * The owner sets the buyer's first and last name by hand (odd/tasks/order-buyer-data.md S3): a direct-link
+	 * payer Mercado Pago gave no name for, a card holder's name, or a typo on a cart order. Whoever writes
+	 * the name sees it, so it takes `orders.pii` too. The order keeps `nameSource: 'manual'`, which nothing
+	 * read from Mercado Pago replaces; the contact follows only when its name was this order's alone
+	 * (`followContactName`). The audit records where the name came from before, never the names.
+	 */
+	app.patch('/admin/orders/:id/buyer-name', async (request) => {
+		const admin = await requireAdmin(request, 'orders.manage');
+		admin.assert('orders.pii');
+		const { id } = parse(idParams, request.params);
+		const name = parse(buyerNameSchema, request.body, (issues) => new ApiError(400, 'invalid_name', issues[0]?.message ?? 'Revisá el nombre y el apellido'));
+		const now = deps.now();
+		return deps.db.withTenant(admin.tenant.id, async (tx) => {
+			const [order] = await tx.select().from(s.orders).where(eq(s.orders.id, id)).for('update');
+			if (!order) throw notFound('Orden');
+			const { buyer, contactId } = order;
+			if (!buyer || !contactId) {
+				throw new ApiError(409, 'order_without_buyer', 'Este pedido todavía no tiene comprador: el nombre se carga cuando se acredita el pago.');
+			}
+			await tx
+				.update(s.orders)
+				.set({ buyer: { ...buyer, firstName: name.firstName, lastName: name.lastName, nameSource: 'manual' }, updatedAt: now })
+				.where(eq(s.orders.id, order.id));
+			const contactNameUpdated = await followContactName(tx, { id: order.id, contactId }, buyer, name, now);
+			await audit(tx, {
+				organizationId: admin.tenant.id,
+				actorType: actorType(admin),
+				actorId: admin.identity.userId,
+				action: 'order.buyer_name_set',
+				targetType: 'order',
+				targetId: order.id,
+				metadata: { previousSource: buyer.nameSource ?? null, contactNameUpdated }
+			});
+			await publishOpsEvent(tx, admin.tenant.id, 'order.updated', order.id);
+			return { firstName: name.firstName, lastName: name.lastName, nameSource: 'manual' as const, contactNameUpdated };
+		});
+	});
+
+	/**
+	 * The owner deletes an expired order nothing depends on (odd/tasks/order-buyer-data.md S4, L3), with its
+	 * items, tracking attributions and signed consents (odd/tasks/hotfix-2026-11-28.md S1), in one transaction.
+	 * Anything that is evidence (a payment, coupons, a reconciliation difference, download links, a Consultar
+	 * session) keeps it, and the refusal says which (`deletionBlocker`). Then Mercado Pago must say nobody
+	 * tried to pay it (`assertNobodyPaid`), read outside the transaction; the deletion checks the database
+	 * again under lock. Its audit events and Mercado Pago notifications stay; the audit counts the consents.
+	 */
+	app.delete('/admin/orders/:id', async (request) => {
+		const admin = await requireAdmin(request, 'orders.manage');
+		const { id } = parse(idParams, request.params);
+		const checked = await deps.db.withTenant(admin.tenant.id, async (tx) => {
+			const [order] = await tx.select().from(s.orders).where(eq(s.orders.id, id));
+			if (!order) throw notFound('Orden');
+			const reason = await deletionBlocker(tx, order);
+			if (reason) throw new ApiError(409, 'order_not_deletable', reason);
+			// An order whose Mercado Pago order was never created has nothing to ask about.
+			return order.providerCheckoutId ? { checkoutId: order.providerCheckoutId, account: await accountOf(tx, admin.tenant.id, deps.keyRing, order) } : null;
+		});
+		if (checked) await assertNobodyPaid(deps.payments, checked.account, checked.checkoutId);
+		return deps.db.withTenant(admin.tenant.id, async (tx) => {
+			// Locked, so a late payment confirmation waits and then finds no order, or this finds its payment.
+			const [order] = await tx.select().from(s.orders).where(eq(s.orders.id, id)).for('update');
+			if (!order) throw notFound('Orden');
+			const reason = await deletionBlocker(tx, order);
+			if (reason) throw new ApiError(409, 'order_not_deletable', reason);
+			if (order.providerCheckoutId !== (checked?.checkoutId ?? null)) {
+				throw new ApiError(409, 'order_changed', 'El pedido cambió mientras lo revisábamos. Probá de nuevo.');
+			}
+			const { consentsDeleted } = await deleteOrder(tx, order.id);
+			await audit(tx, {
+				organizationId: admin.tenant.id,
+				actorType: actorType(admin),
+				actorId: admin.identity.userId,
+				action: 'order.deleted',
+				targetType: 'order',
+				targetId: order.id,
+				metadata: { reference: order.reference, origin: order.origin, createdAt: order.createdAt.toISOString(), consentsDeleted }
+			});
+			await publishOpsEvent(tx, admin.tenant.id, 'order.updated', order.id);
+			return { deleted: true, reference: order.reference };
 		});
 	});
 
@@ -855,6 +1019,75 @@ export async function adminRoutes(app: FastifyInstance) {
 
 /** A refusal tied to one form field, shaped like a validation error so the panel shows it next to the field. */
 /** Like parse, but nested fields keep their full path (`eligibility.minAge`, `seo.title`) so the form shows each error next to its field. */
+/** A list row's deletion fields: `deletable`, and `deletionReason` only for an expired order that stays (S1). */
+function deletionFields(status: string, reason: string | null): { deletable: boolean; deletionReason?: string } {
+	if (reason === null) return { deletable: true };
+	return status === 'expired' ? { deletable: false, deletionReason: reason } : { deletable: false };
+}
+
+/** How many of a person's other orders an order's detail lists, newest first (S13). */
+const LINKED_ORDERS = 50;
+
+/**
+ * The same contact's other orders, read-only with their lines and coupons, and every eligible chance
+ * the contact holds per campaign across all their orders (odd/tasks/direct-raffle-checkout.md S13).
+ * The same person is the same contact, found by its document identity; contacts are never merged (ADR 0027).
+ */
+async function personPurchases(tx: Tx, contactId: string, orderId: string) {
+	const others = await tx
+		.select()
+		.from(s.orders)
+		.where(and(eq(s.orders.contactId, contactId), ne(s.orders.id, orderId)))
+		.orderBy(desc(s.orders.createdAt), desc(s.orders.id))
+		.limit(LINKED_ORDERS + 1);
+	const listed = others.slice(0, LINKED_ORDERS);
+	const ids = listed.map((order) => order.id);
+	const [items, entries, chances] = await Promise.all([
+		ids.length ? tx.select({ orderId: s.orderItems.orderId, name: s.orderItems.name, quantity: s.orderItems.quantity }).from(s.orderItems).where(inArray(s.orderItems.orderId, ids)) : [],
+		ids.length
+			? tx
+					.select({ orderId: s.participationEntries.orderId, number: s.participationEntries.entryNumber, status: s.participationEntries.status })
+					.from(s.participationEntries)
+					.where(inArray(s.participationEntries.orderId, ids))
+					.orderBy(asc(s.participationEntries.entryNumber))
+			: [],
+		tx
+			.select({ campaignId: s.participationEntries.campaignId, number: s.participationEntries.entryNumber })
+			.from(s.participationEntries)
+			.where(and(eq(s.participationEntries.contactId, contactId), eq(s.participationEntries.status, 'eligible')))
+			.orderBy(asc(s.participationEntries.entryNumber))
+	]);
+	const campaignIds = [...new Set([...listed.flatMap((order) => (order.campaignId ? [order.campaignId] : [])), ...chances.map((entry) => entry.campaignId)])];
+	const campaigns = campaignIds.length
+		? await tx
+				.select({ id: s.campaigns.id, title: s.campaigns.title, entryDigits: s.campaigns.entryDigits })
+				.from(s.campaigns)
+				.where(inArray(s.campaigns.id, campaignIds))
+				.orderBy(desc(s.campaigns.createdAt))
+		: [];
+	const campaignOf = (id: string | null) => campaigns.find((campaign) => campaign.id === id);
+	return {
+		otherOrders: listed.map((order) => ({
+			id: order.id,
+			reference: order.reference,
+			status: order.status,
+			origin: order.origin,
+			totalMinor: order.totalMinor,
+			currency: order.currency,
+			createdAt: order.createdAt,
+			items: items.filter((item) => item.orderId === order.id).map((item) => ({ name: item.name, quantity: item.quantity })),
+			entries: entries.filter((entry) => entry.orderId === order.id).map((entry) => ({ number: entry.number, status: entry.status })),
+			entryDigits: campaignOf(order.campaignId)?.entryDigits ?? defaultEntryDigits,
+			campaignTitle: campaignOf(order.campaignId)?.title ?? null
+		})),
+		otherOrdersTruncated: others.length > LINKED_ORDERS,
+		chances: campaigns.flatMap((campaign) => {
+			const numbers = chances.filter((entry) => entry.campaignId === campaign.id).map((entry) => entry.number);
+			return numbers.length ? [{ campaignId: campaign.id, campaignTitle: campaign.title, entryDigits: campaign.entryDigits, count: numbers.length, numbers }] : [];
+		})
+	};
+}
+
 function parseCampaignCreate(value: unknown) {
 	const result = campaignCreateSchema.safeParse(value);
 	if (result.success) return result.data;
@@ -1143,7 +1376,8 @@ async function overview(tx: Tx, admin: AdminContext, now: Date, campaignId?: str
 			.where(and(eq(s.orders.status, 'paid'), gt(s.orders.paidAt, since), ordersInScope))
 			.groupBy(sql`1`)
 			.orderBy(sql`1`),
-		tx.select().from(s.orders).where(ordersInScope).orderBy(desc(s.orders.updatedAt)).limit(8),
+		// Newest first by what last happened to each order, the time its row shows (S5).
+		tx.select({ order: s.orders, at: activityAt }).from(s.orders).where(ordersInScope).orderBy(desc(activityAt), desc(s.orders.id)).limit(8),
 		tx
 			.select({ value: count() })
 			.from(s.auditEvents)
@@ -1184,6 +1418,8 @@ async function overview(tx: Tx, admin: AdminContext, now: Date, campaignId?: str
 			feesMinor,
 			feesPendingPayments,
 			expensesMinor,
+			// What the sales leave before prizes and expenses: sales − refunds − fees.
+			netSalesMinor: netSales({ salesMinor, refundsMinor: refundedMinor, feesMinor }),
 			// The campaign result formula (S5); settlements are only known after reconciliation (FR-PAY-06).
 			projectedNetMinor: resultMinor
 		},
@@ -1202,12 +1438,14 @@ async function overview(tx: Tx, admin: AdminContext, now: Date, campaignId?: str
 				}
 			: null,
 		daily: fillDays(daily.map((row) => ({ day: row.day, totalMinor: Number(row.total ?? 0), orders: row.orders })), now, timezone),
-		recent: recent.map((order) => ({
+		recent: recent.map(({ order, at }) => ({
+			id: order.id,
 			reference: order.reference,
 			status: order.status,
 			totalMinor: order.totalMinor,
-			buyer: `${order.buyer.firstName} ${order.buyer.lastName.slice(0, 1)}.`,
-			updatedAt: order.updatedAt
+			buyer: listedBuyer(order.buyer),
+			/** When its status happened: created, paid or expired; the last change for a failed, refunded or charged-back one. */
+			at: new Date(at).toISOString()
 		})),
 		alerts: [
 			...(await couponAlerts(tx, now)),
@@ -1217,6 +1455,17 @@ async function overview(tx: Tx, admin: AdminContext, now: Date, campaignId?: str
 		]
 	};
 }
+
+/**
+ * The time a recent activity row tells (odd/tasks/order-buyer-data.md S5, L4): a pending order's creation,
+ * a paid order's payment, an expired order's deadline, and the last change otherwise. `updated_at` alone
+ * showed an expired order at the time the worker marked it, which the orders list (by creation) never shows.
+ */
+const activityAt = sql<string>`case ${s.orders.status}
+	when 'pending_payment' then ${s.orders.createdAt}
+	when 'paid' then coalesce(${s.orders.paidAt}, ${s.orders.updatedAt})
+	when 'expired' then ${s.orders.expiresAt}
+	else ${s.orders.updatedAt} end`;
 
 /**
  * One alert per open campaign that used 80% of its coupons, allocated or reserved by orders that can

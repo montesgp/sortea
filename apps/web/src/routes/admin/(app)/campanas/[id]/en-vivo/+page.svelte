@@ -163,7 +163,6 @@
 							<div class="identity">
 								<p class="name">{view.identity.name}</p>
 								<p class="facts">
-									{#if view.identity.place}<span>{view.identity.place}</span>{/if}
 									<span>{view.identity.chances}</span>
 								</p>
 							</div>

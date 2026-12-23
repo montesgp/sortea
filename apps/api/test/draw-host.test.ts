@@ -17,7 +17,7 @@ const auditorId = randomUUID();
 let draftId: string;
 let ids: { cash: string; moto: string; kit: string };
 
-/** Juana, Martín and Lucía, two coupons each: 0000-0001, 0002-0003, 0004-0005. Winners are named with their city (S3). */
+/** Juana, Martín and Lucía, two coupons each: 0000-0001, 0002-0003, 0004-0005. Winners are named, never with their city (S3, direct-raffle-checkout S25). */
 const buyers = [
 	{ documentNumber: '30.111.222', firstName: 'Juana', lastName: 'Pérez', email: 'juana.perez@example.com', phone: '+54 9 11 5555-0001', city: 'Cafayate' },
 	{ documentNumber: '30.333.444', firstName: 'Martín', lastName: 'Gómez', email: 'martin.gomez@example.com', phone: '+54 9 11 5555-0002', city: 'Tilcara' },
@@ -94,7 +94,7 @@ async function footprint(target = tenant) {
 
 /** Nothing private of any buyer: documents, emails, phones. */
 function expectNoPersonalData(body: string) {
-	for (const buyer of buyers) for (const value of [buyer.documentNumber, buyer.email, buyer.phone, '5555-000', '@example.com']) expect(body, value).not.toContain(value);
+	for (const buyer of buyers) for (const value of [buyer.documentNumber, buyer.email, buyer.phone, buyer.city, '"city"', '5555-000', '@example.com']) expect(body, value).not.toContain(value);
 }
 
 beforeAll(async () => {
@@ -203,8 +203,8 @@ describe('the draw host runs the draw', () => {
 		expect(Object.keys(room).sort()).toEqual(['appDraw', 'appPrizes', 'campaign', 'coupons', 'manifest', 'prizes', 'quinielaDraw', 'rehearsal', 'winners']);
 		expect(room.quinielaDraw).toEqual({ round: 1, source: quinielaBody.source, drawnAt: '2026-11-30T00:00:00.000Z', extracts: quinielaBody.extracts, evidenceUrl: quinielaBody.evidenceUrl });
 		expect(room.winners).toEqual([
-			{ prizeId: ids.cash, prizeTitle: '$100.000', position: 1, slot: 1, round: 1, role: 'winner', source: 'quiniela', entryNumber: '0000', maskedName: 'Ju*** P.', identity: { name: 'Juana Pérez', city: 'Cafayate', chances: 2 } },
-			{ prizeId: ids.cash, prizeTitle: '$100.000', position: 1, slot: 2, round: 1, role: 'winner', source: 'quiniela', entryNumber: '0004', maskedName: 'Lu*** Ñ.', identity: { name: 'Lucía Ñáñez', city: 'Molinos', chances: 2 } }
+			{ prizeId: ids.cash, prizeTitle: '$100.000', position: 1, slot: 1, round: 1, role: 'winner', source: 'quiniela', entryNumber: '0000', maskedName: 'Ju*** P.', identity: { name: 'Juana Pérez', chances: 2 } },
+			{ prizeId: ids.cash, prizeTitle: '$100.000', position: 1, slot: 2, round: 1, role: 'winner', source: 'quiniela', entryNumber: '0004', maskedName: 'Lu*** Ñ.', identity: { name: 'Lucía Ñáñez', chances: 2 } }
 		]);
 		expect(room.appDraw).toEqual({
 			tiradas: [],
@@ -254,9 +254,9 @@ describe('the draw host runs the draw', () => {
 		expect(context.statusCode).toBe(200);
 		const named = await host('GET', `${campaignUrl()}/coupon-lookup?coupon=0000`);
 		expect(named.statusCode, named.body).toBe(200);
-		expect(named.json().identity).toEqual({ visibility: 'shown', name: 'Juana Pérez', city: 'Cafayate', chances: 2 });
+		expect(named.json().identity).toEqual({ visibility: 'shown', name: 'Juana Pérez', chances: 2 });
 		const second = await host('GET', `${campaignUrl()}/coupon-lookup?coupon=0004`);
-		expect(second.json().identity).toEqual({ visibility: 'shown', name: 'Lucía Ñáñez', city: 'Molinos', chances: 2 });
+		expect(second.json().identity).toEqual({ visibility: 'shown', name: 'Lucía Ñáñez', chances: 2 });
 		expectNoPersonalData(second.body);
 	});
 });
@@ -305,6 +305,7 @@ describe('the draw host cannot manage', () => {
 			'POST /admin/campaigns/:id/app-draw/units',
 			'GET /admin/campaigns/:id/app-draw/units/:sequence',
 			'GET /admin/campaigns/:id/app-draw/prizes',
+			'GET /admin/campaigns/:id/app-draw/coupons',
 			'POST /admin/campaigns/:id/app-draw/prizes/:prizeId',
 			'GET /admin/campaigns/:id/coupon-lookup/context',
 			'GET /admin/campaigns/:id/coupon-lookup',

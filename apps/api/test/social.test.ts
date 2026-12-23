@@ -91,6 +91,38 @@ describe('social links (S8)', () => {
 		expect((await ctx.app.inject({ method: 'PUT', url: `/platform/organizations/${tenant.id}/social`, headers: await adminHeaders(ctx, tenant), payload: links })).statusCode).toBe(403);
 	});
 
+	// odd/tasks/link-page.md S3: YouTube Shorts is saved, audited and published like the other networks.
+	it('saves, audits and publishes a YouTube Shorts link, from the back office and the console', async () => {
+		const shorts = 'https://www.youtube.com/@TallerDemoEjemplo/shorts';
+		const response = await saveOwn({ ...links, youtubeShorts: shorts }, await adminHeaders(ctx, tenant));
+		expect(response.statusCode).toBe(200);
+		expect(response.json()).toEqual({ social: { ...links, youtubeShorts: shorts } });
+		expect((await stored()).social).toEqual({ ...links, youtubeShorts: shorts });
+		expect(await publicSocial()).toEqual({ ...links, youtubeShorts: shorts });
+		const events = await ctx.db.withTenant(tenant.id, (tx) =>
+			tx.select().from(s.auditEvents).where(and(eq(s.auditEvents.organizationId, tenant.id), eq(s.auditEvents.action, 'organization.social_updated')))
+		);
+		expect(events.map((event) => (event.metadata as { networks: string[] }).networks)).toContainEqual(['instagram', 'tiktok', 'youtube', 'youtubeShorts']);
+
+		const console = await ctx.app.inject({ method: 'PUT', url: `/platform/organizations/${tenant.id}/social`, headers: platformAuth, payload: { youtubeShorts: 'https://youtu.be/abc' } });
+		expect(console.statusCode).toBe(200);
+		expect(console.json().social).toEqual({ youtubeShorts: 'https://youtu.be/abc' });
+		expect(await publicSocial()).toEqual({ youtubeShorts: 'https://youtu.be/abc' });
+		// Back to the links the next tests expect.
+		expect((await saveOwn(links, await adminHeaders(ctx, tenant))).statusCode).toBe(200);
+	});
+
+	it('refuses a YouTube Shorts link outside youtube.com, saying which field, and keeps what was saved', async () => {
+		const response = await saveOwn({ ...links, youtubeShorts: 'https://www.tiktok.com/@tallerdemo.ejemplo' }, await adminHeaders(ctx, tenant));
+		expect(response.statusCode).toBe(400);
+		expect(response.json().error.details.fieldErrors.youtubeShorts).toEqual(['Pegá el enlace completo de tu perfil de YouTube Shorts, empezando por https://']);
+		expect((await stored()).social).toEqual(links);
+		const console = await ctx.app.inject({ method: 'PUT', url: `/platform/organizations/${tenant.id}/social`, headers: platformAuth, payload: { youtubeShorts: 'http://www.youtube.com/@x/shorts' } });
+		expect(console.statusCode).toBe(400);
+		expect(console.json().error.details.fieldErrors.youtubeShorts).toEqual(['Pegá el enlace completo de tu perfil de YouTube Shorts, empezando por https://']);
+		expect((await stored()).social).toEqual(links);
+	});
+
 	it('the public site never shows a stored value that is not a valid link of its network', async () => {
 		await ctx.db.withPlatform(async (db) => {
 			const settings = await stored(other.id);

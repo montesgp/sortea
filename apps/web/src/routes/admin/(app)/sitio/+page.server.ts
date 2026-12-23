@@ -1,6 +1,7 @@
 import { fail, redirect } from '@sveltejs/kit';
 import { isCmsBlockKey, MEDIA_MAX_BYTES, VIDEO_MAX_BYTES, type CmsBlockKey } from '@sortea/domain';
 import { blockContentFromForm, contentIssue, faqPositionFromForm, type AdminProductRow } from '#lib/cms-form.js';
+import { money } from '#lib/format.js';
 import { adminApi, adminLoad } from '#lib/server/admin.js';
 import { adminToken } from '#lib/server/admin-session.js';
 import { invalidateSite } from '#lib/server/site.js';
@@ -42,15 +43,57 @@ interface Revision {
 	content: Record<string, unknown>;
 }
 
+/** A product the raffle link can charge directly, one per active variant (odd/tasks/direct-raffle-checkout.md S3). */
+export interface DirectProduct {
+	variantId: string;
+	label: string;
+}
+
+interface ProductRow extends AdminProductRow {
+	kind: string;
+}
+
+interface ProductDetail {
+	name: string;
+	variants: { id: string; name: string; priceMinor: number; currency: string; active: boolean }[];
+}
+
+/**
+ * The active variants of the active digital products, with their price, for "Destino del link del sorteo";
+ * the API checks the choice (it must give chances in a campaign). Null when any could not be read, so the
+ * editor keeps the stored choice instead of offering a partial list.
+ */
+async function directProducts(event: Parameters<PageServerLoad>[0], products: ProductRow[] | null): Promise<DirectProduct[] | null> {
+	if (!products) return null;
+	const candidates = products.filter((product) => product.kind === 'digital' && product.status === 'active' && product.activeVariants > 0);
+	const details = await Promise.all(candidates.map((product) => adminApi<ProductDetail>(event, `/admin/products/${encodeURIComponent(product.id)}`)));
+	if (details.some((detail) => !detail.ok)) return null;
+	return details.flatMap((detail) => {
+		if (!detail.ok) return [];
+		const active = detail.data.variants.filter((variant) => variant.active);
+		return active.map((variant) => ({
+			variantId: variant.id,
+			label: `${active.length > 1 ? `${detail.data.name}, ${variant.name}` : detail.data.name} · ${money(variant.priceMinor, variant.currency)}`
+		}));
+	});
+}
+
 export const load: PageServerLoad = async (event) => {
 	const [cms, faqs, catalog] = await Promise.all([
 		adminLoad<{ blocks: CmsBlock[]; media: CmsMedia[]; legal: { termsVersion: string; privacyVersion: string } }>(event, '/admin/cms'),
 		adminLoad<{ faqs: Faq[] }>(event, '/admin/faqs'),
 		// The products, in shop order, to choose the home ones from (2026-10-18b). The admin list, not the
 		// public one, so it also loads for a suspended organization (S13); `null` when it could not be loaded.
-		adminApi<{ products: AdminProductRow[] }>(event, '/admin/products')
+		adminApi<{ products: ProductRow[] }>(event, '/admin/products')
 	]);
-	return { ...cms, faqs: faqs.faqs, products: catalog.ok ? catalog.data.products.map(({ id, name, status, activeVariants }) => ({ id, name, status, activeVariants })) : null };
+	// Only the link page tab offers them; a save posts to it, so its answer has them too.
+	const direct = event.url.searchParams.get('tab') === 'enlaces' ? await directProducts(event, catalog.ok ? catalog.data.products : null) : null;
+	return {
+		...cms,
+		faqs: faqs.faqs,
+		products: catalog.ok ? catalog.data.products.map(({ id, name, status, activeVariants }) => ({ id, name, status, activeVariants })) : null,
+		directProducts: direct
+	};
 };
 
 type Event = Parameters<Actions[string]>[0];
@@ -60,7 +103,9 @@ const text = (form: FormData, key: string) => String(form.get(key) ?? '').trim()
 function failure(target: string, result: Extract<ApiResult<unknown>, { ok: false }>, content?: Record<string, unknown>) {
 	const details = result.details as { fieldErrors?: Record<string, string[]> } | undefined;
 	const field = details?.fieldErrors && Object.values(details.fieldErrors).flat()[0];
-	return fail(result.status, { target, ok: false, message: contentIssue(result.details, field ?? result.message), content });
+	// The first content issue with its path, so a field can show its own message (raffle link destination).
+	const issue = (result.details as { issues?: { path: string; message: string }[] } | undefined)?.issues?.[0];
+	return fail(result.status, { target, ok: false, message: contentIssue(result.details, field ?? result.message), content, ...(issue ? { issue } : {}) });
 }
 
 function blockKeyOf(form: FormData): CmsBlockKey | null {

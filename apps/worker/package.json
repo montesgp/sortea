@@ -19,6 +19,7 @@
 		"@resvg/resvg-wasm": "2.6.2",
 		"@sortea/db": "workspace:*",
 		"@sortea/domain": "workspace:*",
+		"@sortea/ticket": "workspace:*",
 		"drizzle-orm": "^0.45.4",
 		"nodemailer": "^10.1.1",
 		"postgres": "^3.4.9",

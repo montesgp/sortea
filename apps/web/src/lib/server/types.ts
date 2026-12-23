@@ -1,20 +1,25 @@
-import type { PublicVideo } from '@sortea/domain';
+import type { LinksContent, PublicVideo, SocialLinks } from '@sortea/domain';
 
 /** Shapes returned by the API, limited to what the web uses. */
 export interface SiteData {
 	organization: { name: string; slug: string; locale: string; timezone: string; currency: string };
 	theme: { css: string; defaultMode: 'dark' | 'light' };
 	content: {
-		brand?: { logo: string | null; logoAlt: string; tagline: string };
+		brand?: { logo: string | null; logoAlt: string; tagline: string; linksSubtitle?: string | null };
 		home?: HomeContent;
 		seo?: { title: string; description: string; image: string | null; shopImage?: string | null };
 		announcement?: { enabled: boolean; text: string; linkUrl: string | null; linkLabel?: string | null; showClosingCampaign?: boolean; devices?: { desktop: boolean; tablet: boolean; phone: boolean } };
 		gallery?: GalleryContent;
+		/**
+		 * The link page's featured link, badge, order and preview image (odd/tasks/link-page.md S7-S9); blocks saved before S9 have no image.
+		 * An API older than the raffle link setting sends none: `raffleCheckoutOf` reads it as the shop (odd/tasks/direct-raffle-checkout.md S10).
+		 */
+		links?: Omit<LinksContent, 'image' | 'raffleCheckout' | 'checkoutLoader'> & { image?: string | null; raffleCheckout?: LinksContent['raffleCheckout']; checkoutLoader?: LinksContent['checkoutLoader'] };
 		'legal.terms'?: LegalContent;
 		'legal.privacy'?: LegalContent;
 	};
 	contact: { email?: string; phone?: string; whatsapp?: string; address?: string; city?: string; mapsUrl?: string };
-	social: { instagram?: string; youtube?: string; tiktok?: string; facebook?: string };
+	social: SocialLinks;
 	delivery: { pickupEnabled: boolean; shippingEnabled: boolean; shippingFeeMinor: number; pickupNote?: string };
 	legal: { termsVersion: string; privacyVersion: string };
 	faqs: { id: string; question: string; answer: string }[];
@@ -24,6 +29,8 @@ export interface SiteData {
 	demoPayments?: 'simulated' | 'mercadopago_test' | null;
 	/** The campaign accepting participations that closes first, when the announcement bar shows it (S3). */
 	closingCampaign?: ClosingCampaign | null;
+	/** Whether a campaign takes participations now (odd/tasks/enlaces-via-sorteo.md S4); an older API sends none. */
+	raffleOpen?: boolean;
 	serverTime: string;
 }
 
@@ -156,8 +163,8 @@ export interface PublicWinnersPrize {
 		source?: 'app_draw' | 'quiniela' | 'manual';
 		entryNumber: number;
 		delivered: boolean;
-		/** Always sent: name, city and chances, never document, address, email or phone (owner-feedback-2026-11-14 S3). */
-		identity: { name: string; city: string | null; chances: number };
+		/** Always sent: name and chances, never city (direct-raffle-checkout S25), document, address, email or phone (owner-feedback-2026-11-14 S3). */
+		identity: { name: string; chances: number };
 	}[];
 }
 

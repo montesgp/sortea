@@ -36,7 +36,7 @@ export interface DrawRoomPrize {
 	imageUrl: string | null;
 }
 
-/** Who holds a unit now, named by the API with name, city and chances (owner-feedback-2026-11-14 S3). */
+/** Who holds a unit now, named by the API with name and chances (owner-feedback-2026-11-14 S3), never the city (direct-raffle-checkout S25). */
 export interface DrawRoomWinner {
 	prizeId: string;
 	prizeTitle: string;
@@ -47,7 +47,7 @@ export interface DrawRoomWinner {
 	source: 'app_draw' | 'quiniela' | 'manual';
 	entryNumber: string;
 	maskedName: string;
-	identity: { name: string; city: string | null; chances: number };
+	identity: { name: string; chances: number };
 }
 
 /** One in-app tirada of the round (ADR 0024 §4). */
@@ -375,16 +375,28 @@ export interface UnitRow {
 
 export const unitLabel = (prize: Pick<DrawRoomPrize, 'title' | 'quantity'>, slot: number) => (prize.quantity > 1 ? `${prize.title}, unidad ${slot}` : prize.title);
 
-/** How the room names a winner, on air too: "Juana Pérez, de Cafayate". Never a document, address, email or phone. */
-export const holderName = (winner: Pick<DrawRoomWinner, 'identity'>) => (winner.identity.city ? `${winner.identity.name}, de ${winner.identity.city}` : winner.identity.name);
+/** How the room names a winner, on air too: "Juana Pérez". Never the city (S25), a document, address, email or phone. */
+export const holderName = (winner: Pick<DrawRoomWinner, 'identity'>) => winner.identity.name;
 
 /**
- * The name on the winner card of a pick: the winner's public name and city once
+ * The name on the winner card of a pick: the winner's public name once
  * the room's winners hold it, the reel's masked name ("Ju*** P.") until then.
  */
 export function winnerName(winners: readonly DrawRoomWinner[], pick: { prizeId: string; slot: number; entryNumber: string; maskedName: string }): string {
 	const winner = winners.find((candidate) => candidate.prizeId === pick.prizeId && candidate.slot === pick.slot && candidate.entryNumber === pick.entryNumber);
 	return winner ? holderName(winner) : pick.maskedName;
+}
+
+/**
+ * What the winner card shows (raffle-upgrade-2026-12-23 S5): the exact coupon that won, large, since
+ * one person may hold many; the name as `winnerName` gives it; the prize unit.
+ */
+export function winnerCard(
+	winners: readonly DrawRoomWinner[],
+	pick: { prizeId: string; slot: number; entryNumber: string; maskedName: string },
+	labels: { role: string; prize: string }
+): { role: string; number: string; name: string; prize: string } {
+	return { role: labels.role, number: pick.entryNumber, name: winnerName(winners, pick), prize: labels.prize };
 }
 
 const sourceNote: Record<DrawRoomWinner['source'], string> = { quiniela: 'Quiniela', app_draw: 'Sorteo en la app', manual: 'Cargado a mano' };

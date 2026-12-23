@@ -1,6 +1,7 @@
 <script lang="ts">
 	// Each step updates the page in place instead of reloading it (feedback 2026-10-19).
 	import { enhance } from '$app/forms';
+	import SuccessNotice from '#lib/components/SuccessNotice.svelte';
 	import type { PageProps } from './$types';
 
 	let { data, form }: PageProps = $props();
@@ -21,7 +22,7 @@
 		{#if form?.message}<p class="notice error" role="alert">{form.message}</p>{/if}
 
 		{#if verified}
-			<p class="notice ok">Tu sesión ya está verificada.</p>
+			<SuccessNotice role={null}>Tu sesión ya está verificada.</SuccessNotice>
 			<a class="button" href="/admin">Ir al panel</a>
 		{:else if enrollment}
 			<p>Escaneá el código con tu app de autenticación (Google Authenticator, 1Password, Authy) e ingresá el código que muestra.</p>

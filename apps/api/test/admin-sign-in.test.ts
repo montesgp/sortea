@@ -3,7 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { and, eq, schema as s } from '@sortea/db';
 import { createAdminUser, disableAdminUser } from '@sortea/db/admin-users';
 import { base32Decode, totpCode, totpStep } from '@sortea/domain/server';
-import { SESSION_ABSOLUTE_MS, SESSION_IDLE_MS, tokenHash } from '../src/lib/admin-auth';
+import { SESSION_ABSOLUTE_MS, tokenHash } from '../src/lib/admin-auth';
 import { createTenant, createTestContext, headers, INTERNAL_TOKEN, type TenantFixture, type TestContext } from './helpers';
 
 // Back-office sign-in owned by the API (ADR 0020, "Back-office sign-in";
@@ -137,26 +137,41 @@ describe('throttle', () => {
 	});
 });
 
+const TWO_HOURS = 2 * 60 * 60_000;
+
 describe('sessions', () => {
-	it('end after 30 idle minutes, and each use pushes that forward', async () => {
+	// Owner feedback 2026-11-17 S3: two idle hours, by the owner's choice (SECURITY.md, "Sesiones").
+	it('end after 2 idle hours, and each use pushes that forward', async () => {
 		const user = await member(ctx, tenant.id);
 		const token = await signedIn(ctx, tenant, user.email);
 		const start = ctx.clock.now.getTime();
-		ctx.clock.now = new Date(start + 20 * 60_000);
+		ctx.clock.now = new Date(start + TWO_HOURS - 1);
 		expect((await panel(ctx, tenant, token)).statusCode).toBe(200);
-		ctx.clock.now = new Date(start + 45 * 60_000);
+		// That use slid the idle expiry: past the first two hours, the session still works.
+		const used = ctx.clock.now.getTime();
+		ctx.clock.now = new Date(used + TWO_HOURS - 1);
 		expect((await panel(ctx, tenant, token)).statusCode).toBe(200);
-		ctx.clock.now = new Date(start + 45 * 60_000 + SESSION_IDLE_MS);
+		const last = ctx.clock.now.getTime();
+		ctx.clock.now = new Date(last + TWO_HOURS + 1);
 		const expired = await panel(ctx, tenant, token);
 		expect(expired.statusCode).toBe(401);
 		expect(expired.json().error.code).toBe('unauthenticated');
 	});
 
+	it('end after exactly 2 idle hours and 1 ms without use', async () => {
+		const user = await member(ctx, tenant.id);
+		const token = await signedIn(ctx, tenant, user.email);
+		ctx.clock.now = new Date(ctx.clock.now.getTime() + TWO_HOURS + 1);
+		expect((await panel(ctx, tenant, token)).statusCode).toBe(401);
+	});
+
 	it('end 12 hours after sign-in even when used all along', async () => {
+		expect(SESSION_ABSOLUTE_MS).toBe(12 * 60 * 60_000);
 		const user = await member(ctx, tenant.id);
 		const token = await signedIn(ctx, tenant, user.email);
 		const start = ctx.clock.now.getTime();
-		for (let at = 25 * 60_000; at < SESSION_ABSOLUTE_MS; at += 25 * 60_000) {
+		// A use every 115 minutes keeps it alive until the absolute limit, which the idle expiry never passes.
+		for (let at = 115 * 60_000; at < SESSION_ABSOLUTE_MS; at += 115 * 60_000) {
 			ctx.clock.now = new Date(start + at);
 			expect((await panel(ctx, tenant, token)).statusCode).toBe(200);
 		}

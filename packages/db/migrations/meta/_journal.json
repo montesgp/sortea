@@ -232,6 +232,62 @@
       "when": 1794780874032,
       "tag": "0032_campaign_expenses",
       "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "7",
+      "when": 1795684341517,
+      "tag": "0033_direct_orders",
+      "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "7",
+      "when": 1795687768510,
+      "tag": "0034_contact_email_optional",
+      "breakpoints": true
+    },
+    {
+      "idx": 35,
+      "version": "7",
+      "when": 1795732284737,
+      "tag": "0035_payment_operation_id",
+      "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "7",
+      "when": 1795804122231,
+      "tag": "0036_tracking_link_destination",
+      "breakpoints": true
+    },
+    {
+      "idx": 37,
+      "version": "7",
+      "when": 1795890000000,
+      "tag": "0037_consents_deleted_with_order",
+      "breakpoints": true
+    },
+    {
+      "idx": 38,
+      "version": "7",
+      "when": 1795910283282,
+      "tag": "0038_checkout_insights",
+      "breakpoints": true
+    },
+    {
+      "idx": 39,
+      "version": "7",
+      "when": 1796000000000,
+      "tag": "0039_person_identity_dni",
+      "breakpoints": true
+    },
+    {
+      "idx": 40,
+      "version": "7",
+      "when": 1797874545234,
+      "tag": "0040_picker_returns",
+      "breakpoints": true
     }
   ]
 }

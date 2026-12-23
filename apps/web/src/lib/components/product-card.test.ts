@@ -50,6 +50,15 @@ describe('product card on the shop (2026-11-15d S1, S2)', () => {
 		expect(hand(html)).toBeNull();
 	});
 
+	it('renders a long description whole, without "Leer más", until the browser measures it does not fit (raffle-upgrade L13)', () => {
+		const long = { ...single, description: 'Los tres recursos digitales en una sola compra. '.repeat(12).trim() };
+		const html = card({ product: long });
+		expect(html).toContain(long.description);
+		expect(html).toMatch(/<p class="description[^"]*" id="description-manual"/);
+		expect(html).not.toMatch(/class="description[^"]*clamp/);
+		expect(html).not.toContain('Leer más');
+	});
+
 	it('marks the add button the call to act brings on screen only when asked', () => {
 		expect(addButton(card({ product: single, reveal: true }))).toContain('data-reveal');
 		expect(addButton(card({ product: sizes, reveal: true }))).toContain('data-reveal');

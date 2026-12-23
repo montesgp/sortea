@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { z } from 'zod';
-import { balanceIsFinal, campaignResult, expenseCategories, expenseCategoryLabels, expenseInputSchema, expensePatchSchema, MAX_EXPENSE_MINOR, prizesCount } from '../src';
+import { balanceIsFinal, campaignResult, expenseCategories, netSales, expenseCategoryLabels, expenseInputSchema, expensePatchSchema, MAX_EXPENSE_MINOR, prizesCount } from '../src';
 
 /** odd/tasks/campaign-finance.md S2, S4, S5: expenses charged to a campaign and the campaign result. */
 const valid = { category: 'repuestos', detail: '  Carburador y bujías  ', amountMinor: 4_500_000, spentOn: '2026-11-02' };
@@ -71,6 +71,13 @@ describe('campaign result (S5)', () => {
 		expect(campaignResult({ salesMinor: 10_000, refundsMinor: 1_000, feesMinor: 629, prizesMinor: 5_000, expensesMinor: 2_000 })).toBe(1_371);
 		// A sale refunded in full nets zero: sales count every charged order, refunds take it back once.
 		expect(campaignResult({ salesMinor: 100, refundsMinor: 100, feesMinor: 0, prizesMinor: 0, expensesMinor: 0 })).toBe(0);
+	});
+
+	it('nets sales of refunds and Mercado Pago fees, before prizes and expenses', () => {
+		expect(netSales({ salesMinor: 10_000, refundsMinor: 1_000, feesMinor: 629 })).toBe(8_371);
+		expect(netSales({ salesMinor: 100, refundsMinor: 100, feesMinor: 0 })).toBe(0);
+		// A charged-back sale returns the money but Mercado Pago keeps its fee.
+		expect(netSales({ salesMinor: 100, refundsMinor: 100, feesMinor: 5 })).toBe(-5);
 	});
 
 	it('counts prizes once the campaign opened, and an archived one only if it published its manifest', () => {

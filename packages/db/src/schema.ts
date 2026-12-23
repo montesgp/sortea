@@ -3,10 +3,14 @@ import {
 	approvalKinds,
 	awardOrders,
 	campaignStatuses,
+	checkoutPages,
+	deviceTypes,
 	discrepancyKinds,
 	discrepancySeverities,
-	documentTypes,
 	expenseCategories,
+	identityTypes,
+	inAppApps,
+	orderOrigins,
 	orderStatuses,
 	paymentStatuses,
 	prizeMechanisms,
@@ -15,7 +19,8 @@ import {
 	type EntryAllocationRule,
 	type OpsEventKind,
 	type PrizeGalleryItem,
-	type ThemeOverrides
+	type ThemeOverrides,
+	type TrackingDestination
 } from '@sortea/domain';
 import { sql } from 'drizzle-orm';
 import {
@@ -25,6 +30,7 @@ import {
 	date,
 	foreignKey,
 	index,
+	inet,
 	integer,
 	jsonb,
 	pgSchema,
@@ -87,13 +93,15 @@ export const fulfillmentStatus = app.enum('fulfillment_status', ['pending', 'sch
 export const productKind = app.enum('product_kind', ['digital', 'physical']);
 export const productStatus = app.enum('product_status', ['draft', 'active', 'archived']);
 export const offerKind = app.enum('offer_kind', ['upsell', 'bundle']);
-export const documentType = app.enum('document_type', documentTypes);
+/** The form types, and CUIL and the Mercado Pago payer id, which only Mercado Pago gives (odd/tasks/direct-raffle-checkout.md S5). */
+export const documentType = app.enum('document_type', identityTypes);
 /**
  * `winner_publicity`: the buyer agrees to have their name, city and chances published if a coupon of that purchase wins (S5).
  * `adult_declaration`: the buyer declares being 18 or older, required on every purchase that gives chances (S11).
  */
 export const consentPurpose = app.enum('consent_purpose', ['terms', 'privacy', 'marketing_email', 'winner_publicity', 'adult_declaration']);
 export const orderStatus = app.enum('order_status', orderStatuses);
+export const orderOrigin = app.enum('order_origin', orderOrigins);
 export const deliveryMethod = app.enum('delivery_method', ['digital', 'pickup', 'shipping']);
 export const paymentStatus = app.enum('payment_status', paymentStatuses);
 export const entryStatus = app.enum('entry_status', ['eligible', 'void']);
@@ -679,7 +687,8 @@ export const contacts = app.table('contacts', {
 	organizationId: organizationId(),
 	firstName: text('first_name').notNull(),
 	lastName: text('last_name').notNull(),
-	email: text('email').notNull(),
+	/** Null for a direct-link payer Mercado Pago gave no email for (odd/tasks/direct-raffle-checkout.md S6); never a placeholder. */
+	email: text('email'),
 	emailVerifiedAt: ts('email_verified_at'),
 	phone: text('phone'),
 	createdAt: createdAt(),
@@ -726,7 +735,11 @@ export const contactConsents = app.table('contact_consents', {
 export interface BuyerSnapshot {
 	firstName: string;
 	lastName: string;
-	email: string;
+	/**
+	 * Always set on a cart order. Null on a direct-link order whose Mercado Pago payer gave no
+	 * email; `orders.buyer_email_missing` records it (odd/tasks/direct-raffle-checkout.md S6).
+	 */
+	email: string | null;
 	phone: string | null;
 	/**
 	 * Where the buyer lives (S7). Orders placed before it was asked have neither.
@@ -736,6 +749,13 @@ export interface BuyerSnapshot {
 	country?: string;
 	province?: string;
 	city?: string;
+	/**
+	 * Where the name of a direct-link buyer came from (odd/tasks/order-buyer-data.md S1, S3): the Mercado Pago
+	 * payer, the card holder (`card`, the whole name in `firstName`), or set by hand in the back office
+	 * (`manual`), which nothing read from Mercado Pago replaces. Absent on cart orders, typed by the buyer,
+	 * and when Mercado Pago gave no name.
+	 */
+	nameSource?: 'payer' | 'card' | 'manual';
 }
 
 export interface PricingSnapshot {
@@ -754,10 +774,20 @@ export const orders = app.table(
 		organizationId: organizationId(),
 		reference: text('reference').notNull(),
 		accessCodeHash: text('access_code_hash').notNull(),
-		contactId: uuid('contact_id')
-			.notNull()
-			.references(() => contacts.id),
-		buyer: jsonb('buyer').$type<BuyerSnapshot>().notNull(),
+		/**
+		 * The buyer's contact and snapshot. A cart order has both from its creation; a direct-link
+		 * order is created before the payment with neither and gets them from Mercado Pago's payer
+		 * when it is paid (`orders_buyer_check`, odd/tasks/direct-raffle-checkout.md S1, S5).
+		 */
+		contactId: uuid('contact_id').references(() => contacts.id),
+		buyer: jsonb('buyer').$type<BuyerSnapshot>(),
+		/** Where the order came from (S7); orders placed before it was recorded are cart orders. */
+		origin: orderOrigin('origin').notNull().default('cart'),
+		/**
+		 * Set when a paid direct-link order had no buyer email to send the purchase to, so nothing
+		 * was sent (S6). A cart order always has one.
+		 */
+		buyerEmailMissing: boolean('buyer_email_missing').notNull().default(false),
 		campaignId: uuid('campaign_id').references(() => campaigns.id),
 		ruleVersionId: uuid('rule_version_id').references(() => campaignRuleVersions.id),
 		status: orderStatus('status').notNull().default('pending_payment'),
@@ -797,7 +827,10 @@ export const orders = app.table(
 		index('orders_status_idx').on(t.organizationId, t.status, t.createdAt),
 		index('orders_contact_idx').on(t.organizationId, t.contactId),
 		index('orders_campaign_status_idx').on(t.campaignId, t.status, t.expiresAt),
-		index('orders_payment_integration_idx').on(t.paymentIntegrationId, t.updatedAt)
+		index('orders_payment_integration_idx').on(t.paymentIntegrationId, t.updatedAt),
+		// Every origin but the cart pays without the buyer form (isDirectOrigin); written without naming them, as
+		// a new enum value cannot be used in the migration that adds it (odd/tasks/checkout-insights.md S1).
+		check('orders_buyer_check', sql`${t.origin} <> 'cart' or (${t.buyer} is not null and ${t.contactId} is not null)`)
 	]
 );
 
@@ -843,11 +876,17 @@ export const payments = app.table(
 		releaseDate: ts('release_date'),
 		releaseStatus: text('release_status'),
 		providerUpdatedAt: ts('provider_updated_at'),
+		/**
+		 * The Mercado Pago operation number: the numeric payment id the account's activity shows
+		 * (odd/tasks/order-buyer-data.md S2). Null until a read reports it; never replaced by null.
+		 */
+		providerOperationId: text('provider_operation_id'),
 		createdAt: createdAt(),
 		updatedAt: updatedAt()
 	},
 	(t) => [
 		uniqueIndex('payments_provider_uq').on(t.organizationId, t.provider, t.providerPaymentId),
+		index('payments_operation_idx').on(t.organizationId, t.providerOperationId),
 		index('payments_order_idx').on(t.orderId),
 		index('payments_updated_idx').on(t.organizationId, t.updatedAt)
 	]
@@ -899,11 +938,17 @@ export const trackingLinks = app.table(
 		channel: trackingChannel('channel').notNull(),
 		note: text('note'),
 		code: text('code').notNull(),
+		/** Where the link lands (odd/tasks/sorteo-route.md S3); links saved before land on the home page. */
+		destination: text('destination').$type<TrackingDestination>().notNull().default('home'),
 		createdBy: uuid('created_by'),
 		createdAt: createdAt(),
 		archivedAt: ts('archived_at')
 	},
-	(t) => [uniqueIndex('tracking_links_code_uq').on(t.organizationId, t.code), index('tracking_links_campaign_idx').on(t.campaignId, t.createdAt)]
+	(t) => [
+		uniqueIndex('tracking_links_code_uq').on(t.organizationId, t.code),
+		index('tracking_links_campaign_idx').on(t.campaignId, t.createdAt),
+		check('tracking_links_destination_check', sql`${t.destination} in ('home', 'links', 'raffle')`)
+	]
 );
 
 /** Every valid link the buyer of an order came through, with the most recent marked as the last (S3). */
@@ -925,6 +970,56 @@ export const orderAttributions = app.table(
 		uniqueIndex('order_attributions_uq').on(t.orderId, t.trackingLinkId),
 		uniqueIndex('order_attributions_last_uq').on(t.orderId).where(sql`${t.isLast}`),
 		index('order_attributions_link_idx').on(t.trackingLinkId)
+	]
+);
+
+/**
+ * How the buyer of an order reached the payment (odd/tasks/checkout-insights.md S2, ADR 0028): one row
+ * per order created since it was recorded, shown only to platform admins. The address and the city are
+ * personal data the worker erases after 90 days (S4); the rest stays with the order and goes with it.
+ */
+export const orderCheckoutContexts = app.table(
+	'order_checkout_contexts',
+	{
+		orderId: uuid('order_id')
+			.primaryKey()
+			.references(() => orders.id, { onDelete: 'cascade' }),
+		organizationId: organizationId(),
+		/** The page the purchase started on (`checkoutPages`). */
+		page: text('page').notNull(),
+		/** The host of the page's `document.referrer`; null without JavaScript or without a referrer. */
+		referrerHost: text('referrer_host'),
+		/** Truncated to 512 characters. */
+		userAgent: text('user_agent'),
+		/** Parsed from the user agent: the app of an in-app browser (`inAppApps`), null for a plain browser. */
+		inApp: text('in_app'),
+		browser: text('browser'),
+		device: text('device'),
+		os: text('os'),
+		/** The client address the web relayed (`x-client-ip`); erased after 90 days. */
+		ipAddress: inet('ip_address'),
+		/** Approximate location of the address, read offline (DB-IP Lite); the city is erased with the address. */
+		country: text('country'),
+		region: text('region'),
+		city: text('city'),
+		/** From the page load to the submit, measured in the browser; null without JavaScript. */
+		secondsOnPage: integer('seconds_on_page'),
+		/** The first return from Mercado Pago to the result page, the last status it reported and how many returns. */
+		returnedAt: ts('returned_at'),
+		returnStatus: text('return_status'),
+		returnCount: integer('return_count').notNull().default(0),
+		/** Returns to /sorteo or /enlaces without having paid (odd/tasks/picker-return-help.md S2), counted while the order is not paid. */
+		pickerReturns: integer('picker_returns').notNull().default(0),
+		createdAt: createdAt()
+	},
+	(t) => [
+		index('order_checkout_contexts_org_idx').on(t.organizationId, t.createdAt),
+		check('order_checkout_contexts_page_check', sql.raw(`page in (${checkoutPages.map((page) => `'${page}'`).join(', ')})`)),
+		check('order_checkout_contexts_in_app_check', sql.raw(`in_app in (${inAppApps.map((value) => `'${value}'`).join(', ')})`)),
+		check('order_checkout_contexts_device_check', sql.raw(`device in (${deviceTypes.map((value) => `'${value}'`).join(', ')})`)),
+		check('order_checkout_contexts_seconds_check', sql`${t.secondsOnPage} between 0 and 86400`),
+		check('order_checkout_contexts_return_count_check', sql`${t.returnCount} >= 0`),
+		check('order_checkout_contexts_picker_returns_check', sql`${t.pickerReturns} >= 0`)
 	]
 );
 

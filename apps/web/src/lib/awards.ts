@@ -55,10 +55,18 @@ export function parseEntryNumbers(values: readonly string[]): number[] | null {
 	return numbers;
 }
 
-/** A winner on the public table: name, city and chances, the only fields the API sends (S5, owner-feedback-2026-11-14 S3). */
-export function winnerIdentityLabel(identity: { name: string; city: string | null; chances: number }): string {
+/** A winner on the public table: name and chances, the only fields the API sends (S5, owner-feedback-2026-11-14 S3; never the city, direct-raffle-checkout S25). */
+export function winnerIdentityLabel(identity: { name: string; chances: number }): string {
 	const chances = identity.chances === 1 ? '1 chance' : `${identity.chances} chances`;
-	return identity.city ? `${identity.name}, de ${identity.city}, con ${chances}` : `${identity.name}, con ${chances}`;
+	return `${identity.name}, con ${chances}`;
+}
+
+/**
+ * Who holds an award in the panel, joining only what there is: a direct-link payer Mercado Pago gave
+ * no email for has none (odd/tasks/direct-raffle-checkout.md S6).
+ */
+export function holderLine(holder: { name: string; email: string | null; phone: string | null; location: string | null }): string {
+	return [holder.name, holder.email, holder.phone, holder.location].filter(Boolean).join(' · ');
 }
 
 export function deliveredLabel(delivered: number, quantity: number): string {

@@ -61,6 +61,21 @@ describe('orders.resend', () => {
 	});
 });
 
+/** odd/tasks/order-buyer-data.md T2: the owner sets a buyer's name by hand and deletes expired orders. */
+describe('orders.manage', () => {
+	it('is granted to the owner and the platform, and to no other role', () => {
+		const holders = roles.filter((role) => can(role, 'orders.manage')).sort();
+		expect(holders).toEqual(['org_owner', 'platform_superadmin']);
+	});
+
+	it('comes with orders.view and orders.pii, which setting a name requires too', () => {
+		for (const role of roles.filter((candidate) => can(candidate, 'orders.manage'))) {
+			expect(can(role, 'orders.view'), role).toBe(true);
+			expect(can(role, 'orders.pii'), role).toBe(true);
+		}
+	});
+});
+
 describe('canAny', () => {
 	it('holds when the role has at least one of the permissions', () => {
 		expect(canAny('draw_host', ['campaigns.operate', 'draws.run'])).toBe(true);

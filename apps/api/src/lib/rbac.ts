@@ -16,6 +16,11 @@ export const permissions = [
 	 * the owner and support, after confirming the email with the buyer by phone.
 	 */
 	'orders.resend',
+	/**
+	 * The owner's tools on an order (odd/tasks/order-buyer-data.md S3, S4): set the buyer's first and last
+	 * name by hand (with `orders.pii` too) and delete an expired order nothing depends on.
+	 */
+	'orders.manage',
 	'campaigns.view',
 	'campaigns.manage',
 	'campaigns.operate',
@@ -44,7 +49,7 @@ export type Permission = (typeof permissions)[number];
 
 const grants: Record<ActingRole, readonly Permission[]> = {
 	platform_superadmin: permissions,
-	// The owner consults finances (PRD §4); reconciling is the finance manager's job.
+	// The owner consults finances (PRD §4); reconciling is the finance manager's job. `orders.manage` is the owner's only.
 	org_owner: permissions.filter((permission) => permission !== 'finance.reconcile'),
 	org_admin: ['dashboard.view', 'orders.view', 'orders.pii', 'campaigns.view', 'campaigns.manage', 'campaigns.operate', 'catalog.manage', 'cms.manage', 'settings.manage', 'draws.run'],
 	finance_manager: ['dashboard.view', 'orders.view', 'orders.pii', 'campaigns.view', 'audit.view', 'finance.view', 'finance.reconcile', 'finance.expenses'],

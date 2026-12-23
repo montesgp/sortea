@@ -171,6 +171,8 @@ describe('campaign-scoped overview (S1, S5)', () => {
 		// Sales count every charged order (the refunded one too), so its refund takes it back once.
 		const result = 3 * ORDER_MINOR - ORDER_MINOR - FEE_MINOR - FIXTURE_PRIZES_MINOR - 6_300_000;
 		expect(scoped.kpis.projectedNetMinor).toBe(result);
+		// Net sales: what the sales leave after refunds and fees, before prizes and expenses.
+		expect(scoped.kpis.netSalesMinor).toBe(3 * ORDER_MINOR - ORDER_MINOR - FEE_MINOR);
 		expect(scoped.daily.reduce((total: number, day: { totalMinor: number }) => total + day.totalMinor, 0)).toBe(2 * ORDER_MINOR);
 		expect(scoped.recent.map((order: { reference: string }) => order.reference)).not.toContain(shopReference);
 		expect(scoped.recent).toHaveLength(3);
@@ -233,6 +235,7 @@ describe('organization-wide overview (S1, S4, S5)', () => {
 			prizesCommittedMinor: FIXTURE_PRIZES_MINOR + 1_000_000 + 100_000
 		});
 		expect(general.kpis.projectedNetMinor).toBe(4 * ORDER_MINOR - ORDER_MINOR - 2 * FEE_MINOR - (FIXTURE_PRIZES_MINOR + 1_100_000) - 8_400_000);
+		expect(general.kpis.netSalesMinor).toBe(4 * ORDER_MINOR - ORDER_MINOR - 2 * FEE_MINOR);
 		expect(general.recent.map((order: { reference: string }) => order.reference)).toContain(shopReference);
 	});
 

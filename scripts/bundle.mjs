@@ -30,6 +30,7 @@ export const apps = {
 			geo: db('import-geonames.ts'),
 			'erase-org': db('erase-organization.ts'),
 			'product-file': db('product-file.ts'),
+			'backfill-payments': join(root, 'apps/api/src/backfill-payments.ts'),
 			...backupCommands
 		},
 		migrations: true,

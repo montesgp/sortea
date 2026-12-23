@@ -18,8 +18,9 @@ const listedStatuses = ['published', 'open', 'closed', 'awarding', 'fulfilled'] 
  * Public, cacheable reads. Nothing here returns personal data: winners and
  * participations are shown by entry number and pseudonym only (FR-ENTRY-05).
  * The one exception is the winners table once a round's results are published
- * (S5, owner-feedback-2026-11-14 S3): every winner's name, city and chances,
- * never document, email, phone or address (see ./winners).
+ * (S5, owner-feedback-2026-11-14 S3): every winner's name and chances, never
+ * city (direct-raffle-checkout S25), document, email, phone or address (see
+ * ./winners).
  */
 export async function publicRoutes(app: FastifyInstance) {
 	const { deps } = app;
@@ -50,7 +51,9 @@ export async function publicRoutes(app: FastifyInstance) {
 			const announcement = parseCmsBlock('announcement', content.announcement);
 			if (announcement.success) content.announcement = announcement.data;
 		}
-		const closingCampaign = content.announcement?.showClosingCampaign === true ? await deps.db.withTenant(tenant.id, (tx) => closingCampaignFor(tx)) : null;
+		// Read always: /enlaces hides the raffle without a campaign taking participations (odd/tasks/enlaces-via-sorteo.md S4).
+		const participating = await deps.db.withTenant(tenant.id, (tx) => closingCampaignFor(tx));
+		const closingCampaign = content.announcement?.showClosingCampaign === true ? participating : null;
 		return {
 			organization: { name: tenant.name, slug: tenant.slug, locale: tenant.locale, timezone: tenant.timezone, currency: tenant.currency },
 			theme: { css: themeToCss(tokens), defaultMode: tokens.defaultMode, contrastFallbacks: issues.length },
@@ -66,6 +69,8 @@ export async function publicRoutes(app: FastifyInstance) {
 			demoPayments: payments,
 			// The campaign the announcement bar invites to, when the organization turned it on (S3).
 			closingCampaign,
+			// Whether a campaign takes participations now, with coupons left (S4).
+			raffleOpen: participating !== null,
 			serverTime: deps.now().toISOString()
 		};
 	});

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buyerSchema, checkoutRequestSchema, PHONE_INVALID, PHONE_REQUIRED } from '../src';
+import { buyerSchema, checkoutRequestSchema, directOrderRequestSchema, PHONE_INVALID, PHONE_REQUIRED } from '../src';
 
 const buyer = {
 	documentType: 'DNI',
@@ -114,5 +114,31 @@ describe('buyer location (S7, S6)', () => {
 		};
 		expect(checkoutRequestSchema.safeParse(request).success).toBe(false);
 		expect(checkoutRequestSchema.safeParse({ ...request, buyer }).success).toBe(true);
+	});
+});
+
+// odd/tasks/direct-raffle-checkout.md S1, S3: a direct-link order takes nothing from the client but
+// the links the buyer came through; no body, a cart or a price change nothing.
+describe('direct order request', () => {
+	const touch = { code: 'abcd1234', at: '2026-11-26T12:00:00.000Z' };
+
+	it('takes no body, and keeps only the attribution', () => {
+		expect(directOrderRequestSchema.parse(undefined)).toEqual({ attribution: undefined });
+		expect(directOrderRequestSchema.parse({ lines: [{ variantId: 'x', quantity: 5 }], totalMinor: 1, buyer: { email: 'a@b.c' } })).toEqual({ attribution: undefined });
+		expect(directOrderRequestSchema.parse({ attribution: { touches: [touch], channel: 'instagram' } })).toEqual({ attribution: { touches: [{ code: touch.code, at: new Date(touch.at) }], channel: 'instagram' } });
+	});
+
+	it('drops a malformed attribution instead of refusing the order', () => {
+		expect(directOrderRequestSchema.parse({ attribution: { touches: 'nope' } })).toEqual({ attribution: undefined });
+	});
+
+	// odd/tasks/sorteo-route.md S4, S6: /sorteo names the chosen option, only by its id.
+	it('takes the chosen option’s id, never its price or chances, and refuses an id that is not one', () => {
+		const variantId = '00000000-0000-4000-8000-000000000001';
+		const parsed = directOrderRequestSchema.parse({ variantId, unitPriceMinor: 1, chances: 99 });
+		expect(parsed).toEqual({ attribution: undefined, variantId });
+		expect(parsed).not.toHaveProperty('unitPriceMinor');
+		expect(parsed).not.toHaveProperty('chances');
+		expect(directOrderRequestSchema.safeParse({ variantId: 'manual' }).success).toBe(false);
 	});
 });

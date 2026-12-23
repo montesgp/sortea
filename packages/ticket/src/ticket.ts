@@ -1,26 +1,29 @@
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { initWasm, Resvg } from '@resvg/resvg-wasm';
-import { formatDateTime, formatEntryNumber, type FontFamily, type Palette } from '@sortea/domain';
+import { formatDateTime, type FontFamily, type Palette } from '@sortea/domain';
+import { couponRanges, formatCouponRange, rangeSize, type CouponRange } from './ranges';
 
 /**
  * The purchase ticket (owner feedback 2026-11-10 S9): a PNG in the organization's style
- * that the buyer saves on the phone, attached to the purchase email and shown in its body.
- * No Apple or Google Wallet pass for now.
+ * that the buyer saves on the phone, shown in the purchase email and offered as a download on the
+ * return page (hotfix 2026-12-20 S3). No Apple or Google Wallet pass for now.
  *
  * The ticket is an SVG built here and rasterized by resvg compiled to WebAssembly: no native
- * module to build in the worker image, the same bytes for the same order on every retry, and
+ * module to build in the worker or API image, the same bytes for the same order on every retry, and
  * text drawn with the theme's own fonts (the static TTF builds of the Google Fonts families the
  * web serves as woff2, which resvg cannot read). It shows the brand, the campaign, the buyer's
  * first name, the order reference, the coupons, the draw date when it is known and the site;
- * never the document, email, phone, last name or place of the buyer (SECURITY.md).
+ * never the document, email, phone, last name or place of the buyer (SECURITY.md). The coupons are
+ * every one the buyer holds in the campaign up to this purchase, as ranges of consecutive numbers
+ * (odd/tasks/raffle-upgrade-2026-12-23.md S3).
  */
 
 export const TICKET_WIDTH = 1080;
 /** Kept small for the email: a bigger render drops the logo, the only part whose size is not ours. */
 export const TICKET_MAX_BYTES = 300_000;
-/** Coupons drawn on the ticket; the rest are counted, and the email and Consultar list them all. */
-export const TICKET_MAX_NUMBERS = 40;
+/** Rows of coupon ranges drawn on the ticket; the rest are counted, and Consultar lists them all. */
+export const TICKET_MAX_ROWS = 8;
 
 export interface TicketImage {
 	readonly contentType: 'image/png' | 'image/jpeg' | 'image/svg+xml';
@@ -124,30 +127,47 @@ export interface TicketBrand {
 	readonly site: string;
 }
 
+/** The eligible coupons a buyer holds in the campaign up to and including a purchase, and in how many purchases (S3). */
+export interface TicketHolding {
+	readonly numbers: readonly number[];
+	readonly orders: number;
+}
+
 export interface TicketView {
 	readonly brand: TicketBrand;
 	readonly campaign: string;
 	readonly firstName: string;
 	readonly reference: string;
+	/** This purchase's coupons. */
 	readonly numbers: readonly number[];
+	/** Everything held up to this purchase, this purchase's coupons included. */
+	readonly held: TicketHolding;
 	readonly entryDigits: number;
 	readonly drawAt: Date | null;
 	readonly timezone: string;
 }
 
-/** What a ticket may show of an order: its reference and the buyer's first name, nothing else. */
+/**
+ * What a ticket may show of an order: its reference and the buyer's first name, nothing else. Without
+ * a holding the ticket shows this purchase alone; the holding always counts this purchase's coupons.
+ */
 export function ticketView(input: {
 	brand: TicketBrand;
-	campaign: { title: string; entryDigits: number; drawAt: Date | null; timezone: string };
+	campaign: { title: string; entryDigits: number; drawAt: Date | null; timezone: string; held?: TicketHolding };
 	order: { reference: string; buyer: { firstName: string } };
 	numbers: readonly number[];
 }): TicketView {
+	const held = input.campaign.held;
 	return {
 		brand: input.brand,
 		campaign: input.campaign.title,
 		firstName: input.order.buyer.firstName,
 		reference: input.order.reference,
 		numbers: [...input.numbers],
+		held: {
+			numbers: [...new Set([...(held?.numbers ?? []), ...input.numbers])].sort((a, b) => a - b),
+			orders: Math.max(1, held?.orders ?? 1)
+		},
 		entryDigits: input.campaign.entryDigits,
 		drawAt: input.campaign.drawAt,
 		timezone: input.campaign.timezone
@@ -201,7 +221,8 @@ function fontBuffers(brand: TicketBrand): Uint8Array[] {
 const escape = (value: string) =>
 	value.replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]!);
 
-const chances = (count: number) => (count === 1 ? '1 chance' : `${count} chances`);
+const count = new Intl.NumberFormat('es-AR');
+const chances = (value: number) => (value === 1 ? '1 chance' : `${count.format(value)} chances`);
 
 /** "12/12/2026 21:00", in the campaign's time zone (draw room S1). */
 export function ticketDrawDate(at: Date, timezone: string): string {
@@ -303,10 +324,48 @@ function fit(text: string, width: number, base: Omit<TextStyle, 'size'>, sizes: 
 
 const base64 = (bytes: Uint8Array) => Buffer.from(bytes).toString('base64');
 
-/** What one render draws: the logo or not, and how many coupons before the rest are counted. */
+/** What one render draws: the logo or not, and how many rows of coupon ranges before the rest are counted. */
 interface Layout {
 	readonly withLogo: boolean;
-	readonly maxNumbers: number;
+	readonly maxRows: number;
+}
+
+/** Where each chip goes in a grid of `columns` cells, a chip spanning `spanOf(range)` cells; a chip that does not fit its row starts the next. */
+function placeChips(ranges: readonly CouponRange[], columns: number, spanOf: (range: CouponRange) => number) {
+	let row = 0;
+	let column = 0;
+	const placed = ranges.map((range) => {
+		const span = spanOf(range);
+		if (column > 0 && column + span > columns) {
+			row += 1;
+			column = 0;
+		}
+		const at = { range, row, column, span };
+		column += span;
+		return at;
+	});
+	return { placed, rows: placed.length ? row + 1 : 0 };
+}
+
+/**
+ * The ranges a ticket draws within `maxRows`: the ones holding this purchase's coupons first, then the
+ * others from the lowest, until the next one does not fit; drawn in ascending order.
+ */
+function chooseRanges(ranges: readonly CouponRange[], own: readonly number[], maxRows: number, rowsOf: (ranges: readonly CouponRange[]) => number): CouponRange[] {
+	const ownSorted = [...own].sort((a, b) => a - b);
+	let at = 0;
+	const holdsOwn = ranges.map(([from, to]) => {
+		while (at < ownSorted.length && ownSorted[at]! < from) at += 1;
+		return at < ownSorted.length && ownSorted[at]! <= to;
+	});
+	const candidates = [...ranges.filter((_, index) => holdsOwn[index]), ...ranges.filter((_, index) => !holdsOwn[index])];
+	const chosen: CouponRange[] = [];
+	for (const range of candidates) {
+		const next = [...chosen, range].sort((a, b) => a[0] - b[0]);
+		if (rowsOf(next) > maxRows) break;
+		chosen.splice(0, chosen.length, ...next);
+	}
+	return chosen;
 }
 
 async function buildSvg(view: TicketView, layout: Layout): Promise<{ svg: string; options: ConstructorParameters<typeof Resvg>[1] }> {
@@ -356,36 +415,52 @@ async function buildSvg(view: TicketView, layout: Layout): Promise<{ svg: string
 		y += title.style.size * 0.1;
 	}
 	y += 40;
-	// A long first name is shortened, never the number of chances.
-	const greeting = ellipsize(view.firstName.trim(), width, body(38, true), measure, ` · ${chances(view.numbers.length)}`);
+	// A long first name is shortened, never the number of chances; the number is everything held up to this purchase.
+	const total = view.held.numbers.length;
+	const greeting = ellipsize(view.firstName.trim(), width, body(38, true), measure, ` · ${chances(total)}`);
 	y += 38;
 	parts.push(textElement(greeting, x0, y, body(38, true), p.muted));
+	if (view.held.orders > 1) {
+		for (const line of wrap(`Esta compra: ${chances(view.numbers.length)} · Total: ${chances(total)} en ${count.format(view.held.orders)} compras`, width, body(30), measure, 2)) {
+			y += 14 + 30;
+			parts.push(textElement(line, x0, y, body(30), p.muted));
+		}
+	}
 	y += 48;
 
-	// Coupons, as chips in a grid.
-	const shown = view.numbers.slice(0, layout.maxNumbers);
-	// Up to nine coupons get big chips; longer lists get compact ones, so the image stays small.
-	const compact = shown.length > 9;
+	// Coupons, as chips of ranges in a grid: a single coupon takes one cell, a range the cells its label needs.
+	const ranges = couponRanges(view.held.numbers);
+	// Up to nine ranges get big chips; longer lists get compact ones, so the image stays small.
+	const compact = ranges.length > 9;
 	const chipText = display(compact ? 40 : 52);
-	const labels = shown.map((number) => formatEntryNumber(number, view.entryDigits));
-	const widest = Math.max(...labels.map((label) => measure(label, chipText)));
+	// Every label measured with the widest digit, so each one fits its chip without measuring thousands of labels.
+	const digit = [...'0123456789'].reduce((wide, each) => (measure(each, chipText) > measure(wide, chipText) ? each : wide));
+	const single = digit.repeat(Math.max(view.entryDigits, String(ranges[ranges.length - 1]?.[1] ?? 0).length));
 	const gap = compact ? 16 : 20;
-	const columns = Math.max(1, Math.min(5, Math.floor((width + gap) / (widest + 56 + gap))));
+	const columns = Math.max(1, Math.min(5, Math.floor((width + gap) / (measure(single, chipText) + 56 + gap))));
 	const chipWidth = (width - gap * (columns - 1)) / columns;
+	const rangeSpan = Math.min(columns, Math.ceil((measure(`${single} al ${single}`, chipText) + 56 + gap) / (chipWidth + gap)));
+	const spanOf = ([from, to]: CouponRange) => (from === to ? 1 : rangeSpan);
 	const chipHeight = compact ? 72 : 96;
-	labels.forEach((label, index) => {
-		const column = index % columns;
-		const row = Math.floor(index / columns);
-		const cx = x0 + column * (chipWidth + gap);
-		const cy = y + row * (chipHeight + gap);
-		parts.push(`<rect x="${cx}" y="${cy}" width="${chipWidth}" height="${chipHeight}" rx="${Math.min(radius, 24)}" fill="${p.surface2}" stroke="${p.accent}" stroke-width="3"/>`);
-		parts.push(textElement(label, cx + chipWidth / 2, cy + chipHeight / 2 + chipText.size * 0.36, chipText, p.text, 'middle'));
-	});
-	y += Math.ceil(labels.length / columns) * (chipHeight + gap) - gap;
-	const more = view.numbers.length - shown.length;
-	if (more > 0) {
-		y += 30 + 16;
-		parts.push(textElement(`y ${chances(more)} más: las ves todas en el email y en Consultar`, x0, y, body(30), p.muted));
+	const shown = chooseRanges(ranges, view.numbers, layout.maxRows, (some) => placeChips(some, columns, spanOf).rows);
+	const grid = placeChips(shown, columns, spanOf);
+	for (const chip of grid.placed) {
+		const cx = x0 + chip.column * (chipWidth + gap);
+		const cy = y + chip.row * (chipHeight + gap);
+		const w = chip.span * chipWidth + (chip.span - 1) * gap;
+		parts.push(`<rect x="${cx}" y="${cy}" width="${w}" height="${chipHeight}" rx="${Math.min(radius, 24)}" fill="${p.surface2}" stroke="${p.accent}" stroke-width="3"/>`);
+		parts.push(textElement(formatCouponRange(chip.range, view.entryDigits), cx + w / 2, cy + chipHeight / 2 + chipText.size * 0.36, chipText, p.text, 'middle'));
+	}
+	y += grid.rows * (chipHeight + gap) - gap;
+	const moreRanges = ranges.length - shown.length;
+	if (moreRanges > 0) {
+		// Never fewer chances than held: the ranges left out are counted with their chances.
+		const moreChances = total - shown.reduce((sum, range) => sum + rangeSize(range), 0);
+		const rest = moreRanges === 1 ? `y 1 rango más (${chances(moreChances)}): lo ves en Consultar` : `y ${count.format(moreRanges)} rangos más (${chances(moreChances)}): los ves todos en Consultar`;
+		for (const line of wrap(rest, width, body(30), measure, 2)) {
+			y += 30 + 16;
+			parts.push(textElement(line, x0, y, body(30), p.muted));
+		}
 	}
 	y += 64;
 
@@ -452,14 +527,14 @@ function rasterize(svg: string, options: ConstructorParameters<typeof Resvg>[1])
 
 /**
  * Renders tried in order until one fits the size budget: the full ticket, then without the logo,
- * then with fewer coupons drawn (the rest are counted). The last one is within the budget in the
- * worst case of every theme font (ticket.test.ts).
+ * then with fewer rows of coupon ranges drawn (the rest are counted). The last one is within the
+ * budget in the worst case of every theme font (ticket.test.ts).
  */
 const LAYOUTS: readonly Layout[] = [
-	{ withLogo: true, maxNumbers: TICKET_MAX_NUMBERS },
-	{ withLogo: false, maxNumbers: TICKET_MAX_NUMBERS },
-	{ withLogo: false, maxNumbers: 24 },
-	{ withLogo: false, maxNumbers: 12 }
+	{ withLogo: true, maxRows: TICKET_MAX_ROWS },
+	{ withLogo: false, maxRows: TICKET_MAX_ROWS },
+	{ withLogo: false, maxRows: 5 },
+	{ withLogo: false, maxRows: 3 }
 ];
 
 /** The ticket as a PNG, within TICKET_MAX_BYTES: a render over the budget is redone smaller (LAYOUTS). */

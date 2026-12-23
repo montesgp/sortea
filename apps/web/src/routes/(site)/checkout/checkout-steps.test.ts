@@ -103,7 +103,8 @@ describe('checkout without JavaScript (progressive enhancement)', () => {
 		expect(html).toMatch(/<form method="POST"/);
 		expect(html).not.toMatch(/<div class="step[^"]*"[^>]*\bhidden\b/);
 		expect(html).not.toMatch(/<div class="field[^"]*"[^>]*\bhidden\b/);
-		expect(names(html)).toEqual(['attempt', 'email', 'firstName', 'lastName', 'phone', 'documentType', 'documentNumber', 'country', 'province', 'city', 'deliveryMethod', 'terms', 'privacy']);
+		// The purchase context's hidden fields come first (odd/tasks/checkout-insights.md S2).
+		expect(names(html)).toEqual(['ctxReferrer', 'ctxSeconds', 'attempt', 'email', 'firstName', 'lastName', 'phone', 'documentType', 'documentNumber', 'country', 'province', 'city', 'deliveryMethod', 'terms', 'privacy']);
 		// The country is a plain select, not the "Cambiar país" line.
 		expect(html).toMatch(/<select id="country" name="country"/);
 		expect(text(html)).not.toContain('Cambiar país');

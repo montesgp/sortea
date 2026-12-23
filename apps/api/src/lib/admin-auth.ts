@@ -9,7 +9,8 @@ import { sha256Hex } from '@sortea/domain/server';
  * disabling its user takes effect on the next request.
  */
 export const SESSION_ABSOLUTE_MS = 12 * 60 * 60_000;
-export const SESSION_IDLE_MS = 30 * 60_000;
+/** Two idle hours by the owner's choice (owner-feedback-2026-11-17 S3; SECURITY.md, "Sesiones"). */
+export const SESSION_IDLE_MS = 2 * 60 * 60_000;
 /** last_seen is written at most once a minute, so a busy page does not write on every request. */
 const TOUCH_AFTER_MS = 60_000;
 

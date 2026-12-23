@@ -1,3 +1,4 @@
+import { socialNetworks, type SocialLinks } from '@sortea/domain';
 import { error, fail } from '@sveltejs/kit';
 import { adminApi, adminLoad } from '#lib/server/admin.js';
 import { invalidateSite } from '#lib/server/site.js';
@@ -11,7 +12,7 @@ interface OrganizationDetail {
 	orderPrefix: string;
 	timezone: string;
 	contact: { whatsapp?: string; mapsUrl?: string };
-	social: Partial<Record<'instagram' | 'tiktok' | 'youtube' | 'facebook', string>>;
+	social: SocialLinks;
 	domains: { hostname: string; isPrimary: boolean; verifiedAt: string | null }[];
 	members: { userId: string; email: string; alias: string | null; role: string; status: string }[];
 	integrations: {
@@ -98,18 +99,21 @@ export const actions: Actions = {
 	mercadopago: async (event) => {
 		const form = await event.request.formData();
 		const role = form.get('role') === 'backup' ? 'backup' : 'principal';
+		const mode = String(form.get('mode'));
+		const publicKey = String(form.get('publicKey') ?? '').trim();
 		const result = await adminApi<OrganizationDetail>(event, `${base(event.params.id)}/integrations/mercadopago`, {
 			method: 'PUT',
 			body: {
-				mode: String(form.get('mode')),
+				mode,
 				accessToken: String(form.get('accessToken') ?? '').trim(),
 				webhookSecret: String(form.get('webhookSecret') ?? '').trim(),
-				publicKey: String(form.get('publicKey') ?? '').trim() || undefined,
+				publicKey: publicKey || undefined,
 				role
 			}
 		});
-		// Secrets are never echoed back into the form, not even on error.
-		if (!result.ok) return fail(result.status, { action: 'mercadopago', ok: false, message: firstFieldError(result.details) ?? result.message });
+		// A refusal keeps what was typed (owner feedback 2026-11-19): the environment and the public key come back;
+		// the secrets never do, the page keeps them in the browser (use:enhance).
+		if (!result.ok) return fail(result.status, { action: 'mercadopago', ok: false, message: firstFieldError(result.details) ?? result.message, role, mode, publicKey });
 		if (role === 'backup') {
 			return { action: 'mercadopago', ok: true, message: 'Cuenta de respaldo conectada: Mercado Pago confirmó las credenciales. No cobra hasta que uses «Usar como principal».' };
 		}
@@ -207,7 +211,7 @@ export const actions: Actions = {
 	/** Social links of the organization's public site (S8). */
 	social: async (event) => {
 		const form = await event.request.formData();
-		const links = Object.fromEntries(['instagram', 'tiktok', 'youtube', 'facebook'].map((network) => [network, String(form.get(network) ?? '').trim()]));
+		const links = Object.fromEntries(Object.keys(socialNetworks).map((network) => [network, String(form.get(network) ?? '').trim()]));
 		const result = await adminApi(event, `${base(event.params.id)}/social`, { method: 'PUT', body: links });
 		if (!result.ok) {
 			const details = result.details as { fieldErrors?: Record<string, string[]> } | undefined;

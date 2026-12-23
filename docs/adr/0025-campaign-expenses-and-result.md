@@ -22,6 +22,7 @@ Two problems showed up in the old formula (L4):
   - fees: `payments.fee_minor` of the approved payments of charged orders, as Mercado Pago reported it. A payment without a reported fee counts as zero and is shown as pending (`feesPendingPayments`), never estimated;
   - prizes: the declared value × quantity of a campaign's prizes once it opened: `open`, `closed`, `awarding`, `fulfilled`, or `archived` with a published draw manifest (an archived campaign may never have opened) (`prizesCount`);
   - expenses: the campaign's expenses.
+- **Net sales.** The overview also reports `netSalesMinor` = sales − refunds − fees (`netSales`), what the sales leave before prizes and expenses, shown as "Ventas netas". The result is net sales − prizes − expenses.
 - **Same rule in both views.** `GET /admin/overview` without `campaign` uses all-time sales, fees, prizes and expenses of the organization; with `?campaign=<id>` it counts only that campaign's orders, entries, prizes, deliveries, fees and expenses, and adds the campaign balance. So the organization's projected net equals the sum of the campaign results plus the orders without a campaign (sales − refunds − fees). The response lists the organization's campaigns for the selector. Alerts stay organization-wide. A campaign of another organization answers 404.
 - **Projected, then final.** The balance is final (`final: true`) once the campaign is `closed`, `awarding`, `fulfilled` or `archived`; before that it is a projection.
 

@@ -169,6 +169,12 @@ async function prizeDraws(id: string) {
 	);
 }
 
+/** The campaign's public log entries: "Mezclar" must add none (raffle-upgrade-2026-12-23 S5). */
+async function drawEventCount(id: string) {
+	const [row] = await withSql((sql) => sql.unsafe<{ value: number }>(`select count(*)::int as value from app.draw_events where campaign_id = $1`, [id]));
+	return row!.value;
+}
+
 async function tiradas(id: string) {
 	return withSql((sql) =>
 		sql.unsafe<{ sequence: number; slot: number; title: string; entry_number: number; candidate_count: number; candidate_sha256: string }>(
@@ -194,7 +200,7 @@ async function open(page: Page, path: string) {
 
 const pad = (value: number) => String(value).padStart(4, '0');
 const maskedOf = (entryNumber: number) => buyers[Math.floor(entryNumber / couponsPerBuyer)]!.masked;
-// Winners are named in the room by name and city (owner-feedback-2026-11-14 S3); these seeded buyers have no city.
+// Winners are named in the room by name only, never the city (odd/tasks/direct-raffle-checkout.md S25).
 const nameOf = (entryNumber: number) => {
 	const buyer = buyers[Math.floor(entryNumber / couponsPerBuyer)]!;
 	return `${buyer.firstName} ${buyer.lastName}`;
@@ -415,6 +421,36 @@ test('transparency lists each tirada with a .txt candidate list whose sha256sum 
 // ─── App prizes: one drand-backed tirada per prize (T9; S6, S8; ADR 0026) ──────────────────────
 
 const prizeRow = (page: Page, title: string) => page.getByRole('listitem', { name: `Premio: ${title}` });
+const couponText = /^\d{4}\s*\S\S\*\*\* \S\.$/;
+
+// odd/tasks/raffle-upgrade-2026-12-23.md T4 (S5): "Mezclar" shows the coupons in play passing through an
+// urn, with their number and abbreviated name, as many times as wanted. Presentation only: no tirada,
+// no public log entry, nothing stored.
+test('"Mezclar" shows the coupons in play passing through the urn, as many times as wanted, and stores nothing', async ({ page }) => {
+	test.setTimeout(90_000);
+	await signInAsHost(page);
+	await open(page, `/admin/sala-de-sorteo/${appCampaignId}`);
+	await expect(page.getByText('Mezclar es solo para mostrar: no cambia el resultado')).toBeVisible();
+	const events = await drawEventCount(appCampaignId);
+	await page.getByRole('button', { name: 'Mezclar los cupones' }).click();
+	const urn = page.getByRole('dialog', { name: 'Mezcla de cupones' });
+	await expect(urn).toContainText('12 cupones en juego');
+	// Fewer coupons than a batch: each one passes once, with its number and abbreviated name only.
+	const tickets = urn.locator('.ticket');
+	await expect(tickets).toHaveCount(12);
+	for (const ticket of await tickets.all()) await expect(ticket).toHaveText(couponText);
+	for (const buyer of buyers) await expect(urn).not.toContainText(buyer.lastName);
+	const again = urn.getByRole('button', { name: 'Mezclar otra vez' });
+	await expect(again).toBeEnabled({ timeout: 15_000 });
+	await again.click();
+	await expect(urn.getByRole('button', { name: 'Mezclando…' })).toBeDisabled();
+	await expect(again).toBeEnabled({ timeout: 15_000 });
+	await urn.getByRole('button', { name: 'Volver' }).click();
+	await expect(urn).toHaveCount(0);
+	expect(await prizeDraws(appCampaignId)).toEqual([]);
+	expect(await drawEventCount(appCampaignId)).toBe(events);
+	await expect(prizeRow(page, appCashTitle)).toContainText('Pendiente');
+});
 
 test('the host draws a 3-unit app prize with one tirada on the next drand round: three stops, three winners and the tirada record', async ({ page }) => {
 	test.setTimeout(150_000);
@@ -442,10 +478,32 @@ test('the host draws a 3-unit app prize with one tirada on the next drand round:
 
 	// Three stops, one per unit; the reel shows coupon numbers and masked names only.
 	await expect(stage).toContainText('Ganador 1 de 3', { timeout: 30_000 });
-	await expect(stage.locator('.reel-row').first()).toHaveText(/^\d{4}\s*\S\S\*\*\* \S\.$/);
+	await expect(stage.locator('.reel-row').first()).toHaveText(couponText);
 	for (const buyer of buyers) await expect(stage.locator('.reel')).not.toContainText(buyer.lastName);
+	// raffle-upgrade S5: every buyer holds 3 coupons; each card names the exact coupon that won.
+	const picked = (await prizeDraws(appCampaignId))[0]!.picks!.map((pick) => pad(pick.entryNumber));
+	await expect(stage.locator('.winner-number')).toHaveText(picked[0]!, { timeout: 20_000 });
 	const back = stage.getByRole('button', { name: 'Volver a la lista' });
 	await expect(back).toBeVisible({ timeout: 60_000 });
+	await expect(stage.locator('.winner-number')).toHaveText(picked[2]!);
+	await expect(stage.locator('.winner-name')).toHaveText(nameOf(Number(picked[2])));
+	// S4: until "Volver a la lista" the card keeps moving (an endless light lap), while the number stays still.
+	const lapping = await stage
+		.locator('.winner .lap-light')
+		.evaluate((node) => node.getAnimations().some((animation) => animation.playState === 'running' && animation.effect?.getComputedTiming().iterations === Infinity));
+	expect(lapping).toBe(true);
+	// The card's arrival (a one-off scale-in) settles first; only the endless layers keep running after it.
+	await stage.locator('.winner').evaluate((node) =>
+		Promise.all(
+			node
+				.getAnimations({ subtree: true })
+				.filter((animation) => animation.effect?.getComputedTiming().iterations !== Infinity)
+				.map((animation) => animation.finished)
+		)
+	);
+	const still = await stage.locator('.winner-number').boundingBox();
+	await page.waitForTimeout(1_500);
+	expect(await stage.locator('.winner-number').boundingBox()).toEqual(still);
 	const [revealed] = await prizeDraws(appCampaignId);
 	expect(revealed!.randomness).toMatch(/^[0-9a-f]{64}$/);
 	const coupons = revealed!.picks!.map((pick) => pad(pick.entryNumber));
@@ -481,6 +539,17 @@ test('broadcast mode at 1280x720 keeps the prize list, the button, the drand wai
 	const [first] = await prizeDraws(appCampaignId);
 	for (const hidden of [hostEmail, 'Mi cuenta', 'Taller Demo', 'https://', 'Copiar', first!.candidate_sha256, first!.randomness!]) await expect(body).not.toContainText(hidden);
 	await expect(prizeRow(page, appCashTitle)).toBeInViewport();
+
+	// Between tiradas, on air: "Mezclar" stays, its operator note does not, and the three winners are out of the urn.
+	await expect(body).not.toContainText('Mezclar es solo para mostrar');
+	await page.getByRole('button', { name: 'Mezclar los cupones' }).click();
+	const urn = page.getByRole('dialog', { name: 'Mezcla de cupones' });
+	await expect(urn.locator('.ticket')).toHaveCount(9);
+	for (const pick of first!.picks!) await expect(urn).not.toContainText(pad(pick.entryNumber));
+	await expect(urn).not.toContainText('Mezclar es solo para mostrar');
+	await urn.getByRole('button', { name: 'Volver' }).click();
+	await expect(urn).toHaveCount(0);
+
 	const draw = prizeRow(page, appMotoTitle).getByRole('button', { name: `Sortear ${appMotoTitle}` });
 	await expect(draw).toBeInViewport();
 	await draw.click();

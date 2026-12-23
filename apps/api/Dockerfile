@@ -32,6 +32,7 @@ COPY apps/web/package.json apps/web/
 COPY apps/worker/package.json apps/worker/
 COPY packages/db/package.json packages/db/
 COPY packages/domain/package.json packages/domain/
+COPY packages/ticket/package.json packages/ticket/
 # Production dependencies of the API only: the bundle imports nothing else (scripts/bundle.mjs).
 RUN pnpm install --offline --frozen-lockfile --prod --ignore-scripts --filter @sortea/api
 

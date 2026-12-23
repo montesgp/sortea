@@ -1,3 +1,4 @@
+import { socialNetworks, type SocialNetwork } from '@sortea/domain';
 import { fail } from '@sveltejs/kit';
 import { adminApi, adminLoad } from '#lib/server/admin.js';
 import { invalidateSite } from '#lib/server/site.js';
@@ -8,8 +9,7 @@ interface OrganizationSettings {
 	social: Partial<Record<SocialNetwork, string>>;
 }
 
-const NETWORKS = ['instagram', 'tiktok', 'youtube', 'facebook'] as const;
-type SocialNetwork = (typeof NETWORKS)[number];
+const NETWORKS = Object.keys(socialNetworks) as SocialNetwork[];
 
 /** Settings the organization runs itself; the API checks the permission (settings.manage). */
 export const load: PageServerLoad = async (event) => ({ settings: await adminLoad<OrganizationSettings>(event, '/admin/settings') });

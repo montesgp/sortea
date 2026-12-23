@@ -2,6 +2,7 @@
 	import { onMount } from 'svelte';
 	import { whatsappHref } from '#lib/whatsapp.js';
 	import { NAME_MAX, readWithdrawalRequest, withdrawalHref } from '#lib/withdrawal.js';
+	import SuccessNotice from '#lib/components/SuccessNotice.svelte';
 	import type { PageProps } from './$types';
 
 	let { data, form }: PageProps = $props();
@@ -55,10 +56,12 @@
 		<div class="panel">
 			{#if hasWhatsApp}
 				{#if !enhanced && form?.href}
-					<div class="notice ok ready" role="status">
-						<p>Tu mensaje está listo. Abrí WhatsApp y envialo.</p>
-						<a class="button" href={form.href} target="_blank" rel="noopener">Abrir WhatsApp con el mensaje</a>
-					</div>
+					<SuccessNotice>
+						<div class="ready">
+							<p>Tu mensaje está listo. Abrí WhatsApp y envialo.</p>
+							<a class="button" href={form.href} target="_blank" rel="noopener">Abrir WhatsApp con el mensaje</a>
+						</div>
+					</SuccessNotice>
 				{/if}
 				<form method="POST" class="stack">
 					<div class="field">

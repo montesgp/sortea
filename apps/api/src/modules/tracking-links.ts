@@ -2,10 +2,13 @@ import { and, asc, count, desc, eq, inArray, isNotNull, or, schema as s, sql, ty
 import {
 	campaignPerformance,
 	campaignTakesTouches,
+	ofPaidOrder,
 	selectAttribution,
 	trackingChannelSchema,
 	trackingCodeSchema,
 	trackingLinkInputSchema,
+	trackingLinkUpdateSchema,
+	trackingLinkUrl,
 	trackingPerformance,
 	type Attribution,
 	type PerformanceOrder
@@ -36,7 +39,9 @@ function linkView(link: LinkRow, origin: string) {
 		channel: link.channel,
 		note: link.note,
 		code: link.code,
-		url: `${origin}/?src=${link.code}`,
+		destination: link.destination,
+		// Where it lands (odd/tasks/sorteo-route.md S3): the home page, /enlaces or /sorteo.
+		url: trackingLinkUrl(origin, link.destination, link.code),
 		createdAt: link.createdAt,
 		archivedAt: link.archivedAt
 	};
@@ -97,7 +102,7 @@ async function paidPurchases(tx: Tx, campaignId?: string): Promise<(PerformanceO
 	for (const row of attributions) linksOf.set(row.orderId, [...(linksOf.get(row.orderId) ?? []), { linkId: row.linkId, isLast: row.isLast }]);
 	return rows.map((row) => ({
 		campaignId: row.campaignId!,
-		contactId: row.contactId,
+		contactId: ofPaidOrder(row.contactId),
 		chances: row.chances ?? 0,
 		grossMinor: row.grossMinor,
 		netMinor: row.net === null ? null : Number(row.net),
@@ -142,6 +147,7 @@ export async function trackingLinkRoutes(app: FastifyInstance) {
 						name: body.name,
 						channel: body.channel,
 						note: body.note ?? null,
+						...(body.destination ? { destination: body.destination } : {}),
 						code: generateTrackingCode(),
 						createdBy: admin.identity.userId,
 						createdAt: deps.now()
@@ -164,6 +170,35 @@ export async function trackingLinkRoutes(app: FastifyInstance) {
 			throw new ApiError(503, 'code_unavailable', 'No pudimos generar el link. Probá de nuevo');
 		});
 		return reply.status(201).send({ link: linkView(link, origin) });
+	});
+
+	/** Where an active link lands (odd/tasks/sorteo-route.md S3); its code stays, so a copy already pasted keeps landing where it did. */
+	app.patch('/admin/campaigns/:id/tracking-links/:linkId', async (request) => {
+		const admin = await requireAdmin(request, 'campaigns.manage');
+		const { id, linkId } = parse(linkParams, request.params);
+		const body = parse(trackingLinkUpdateSchema, request.body);
+		const origin = tenantOrigin(admin.tenant, deps.config.WEB_FALLBACK_ORIGIN);
+		return deps.db.withTenant(admin.tenant.id, async (tx) => {
+			const [link] = await tx
+				.select()
+				.from(s.trackingLinks)
+				.where(and(eq(s.trackingLinks.id, linkId), eq(s.trackingLinks.campaignId, id)))
+				.for('update');
+			if (!link) throw notFound('Link');
+			if (link.archivedAt) throw new ApiError(409, 'link_archived', 'El link está archivado: ya no suma visitas nuevas');
+			if (link.destination === body.destination) return { link: linkView(link, origin) };
+			const [updated] = await tx.update(s.trackingLinks).set({ destination: body.destination }).where(eq(s.trackingLinks.id, linkId)).returning();
+			await audit(tx, {
+				organizationId: admin.tenant.id,
+				actorType: actorType(admin),
+				actorId: admin.identity.userId,
+				action: 'tracking_link.updated',
+				targetType: 'tracking_link',
+				targetId: linkId,
+				metadata: { campaignId: id, code: link.code, destination: body.destination }
+			});
+			return { link: linkView(updated!, origin) };
+		});
 	});
 
 	app.post('/admin/campaigns/:id/tracking-links/:linkId/archive', async (request) => {

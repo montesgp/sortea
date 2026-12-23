@@ -21,6 +21,7 @@ import { actorType, requireAdmin, requireAdminAny, type AdminContext } from '../
 import { audit } from '../lib/audit';
 import { ApiError, notFound, parse } from '../lib/errors';
 import { assertOwnMedia, campaignMediaRefs, mediaInUse } from '../lib/media';
+import { assertLinksSetting } from './direct-checkout';
 
 /**
  * Public site content (FR-CMS-04, ADR 0008). Editors save drafts and publish
@@ -125,6 +126,7 @@ export async function cmsRoutes(app: FastifyInstance) {
 		const content = validContent(key, parse(draftBody, request.body).content);
 		return deps.db.withTenant(admin.tenant.id, async (tx) => {
 			await assertOwnMedia(tx, admin.tenant.id, content);
+			if (key === 'links') await assertLinksSetting(tx, content);
 			const now = deps.now();
 			const [block] = await tx
 				.insert(s.cmsBlocks)
@@ -163,6 +165,7 @@ export async function cmsRoutes(app: FastifyInstance) {
 			// Re-validated: the rules may have changed since the draft was saved.
 			const content = validContent(key, block.draft);
 			await assertOwnMedia(tx, admin.tenant.id, content);
+			if (key === 'links') await assertLinksSetting(tx, content);
 
 			if (isLegalBlockKey(key)) {
 				const [org] = await tx.select({ settings: s.organizations.settings }).from(s.organizations).for('update');

@@ -7,6 +7,9 @@
 	import AppDrawReel from '#lib/components/AppDrawReel.svelte';
 	import Confetti from '#lib/components/Confetti.svelte';
 	import DateField from '#lib/components/DateField.svelte';
+	import DrawUrn from '#lib/components/DrawUrn.svelte';
+	import DrawUrnButton from '#lib/components/DrawUrnButton.svelte';
+	import WinnerGlow from '#lib/components/WinnerGlow.svelte';
 	import {
 		REEL_MAX_SPEED,
 		displayOrder,
@@ -56,6 +59,7 @@
 		unitRows,
 		unitsLabel,
 		waitingText,
+		winnerCard,
 		winnerName,
 		type AppPrizeDrawResult,
 		type AppPrizeRow,
@@ -63,6 +67,7 @@
 		type QuinielaLivePreview,
 		type UnitRow
 	} from '#lib/draw-room.js';
+	import { MIX_MS, MIX_NOTE, mixAnnouncement, mixAvailability, mixDeck, nextMix, urnCoupons, type UrnCouponsPayload } from '#lib/draw-urn.js';
 	import { campaignStatusLabel, dateTime } from '#lib/format.js';
 	import AppPrizeList from './AppPrizeList.svelte';
 	import ExtractGrid from './ExtractGrid.svelte';
@@ -262,6 +267,8 @@
 		clearTimeout(timer);
 		clearTimeout(prizeTimer);
 		clearTimeout(peekTimer);
+		clearTimeout(mixTimer);
+		clearTimeout(rattleTimer);
 		if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(frame);
 		sound?.close();
 	});
@@ -385,7 +392,7 @@
 	async function land() {
 		if (!stage || !tirada) return;
 		stage.phase = 'landed';
-		// The room's winners now hold the pick: the card shows its public name and city (owner-feedback-2026-11-14 S3).
+		// The room's winners now hold the pick: the card shows its public name, never the city (owner-feedback-2026-11-14 S3, S25).
 		if (!stage.replay) void invalidateAll();
 		live = pickAnnouncement(tiradaPick({ ...tirada, prizeTitle: tiradaUnit(tirada) }));
 		sound?.stopTension();
@@ -689,7 +696,86 @@
 	}
 
 	const tiradas = $derived(room.appDraw.tiradas);
-	const tiradaWinnerName = $derived(tirada ? winnerName(room.winners, { prizeId: tirada.prizeId, slot: tirada.slot, ...tirada.pick }) : '');
+
+	// ─── "Mezclar" (raffle-upgrade-2026-12-23 S5, ADR 0026 §7) ─────────────────────────
+	// Presentation only: the urn reads the coupons in play and shows a batch of them passing. It
+	// posts nothing, and no tirada reads anything from it: winners come from the committed drand round.
+	type MixPhase = 'loading' | 'mixing' | 'mixed' | 'failed';
+	let mixStage = $state<{ phase: MixPhase; error: string | null } | null>(null);
+	let mixLanes = $state<AppDrawCandidate[][]>([]);
+	let mixRun = $state(0);
+	let mixTotal = $state(0);
+	let mixPool: { key: string; coupons: AppDrawCandidate[]; deck: number[]; cursor: number } | null = null;
+	let mixTimer: ReturnType<typeof setTimeout> | undefined;
+	let rattleTimer: ReturnType<typeof setTimeout> | undefined;
+	let mixAgain: HTMLButtonElement | undefined = $state();
+	const drawing = $derived(Boolean(stage || prizeStage));
+	const busy = $derived(drawing || Boolean(mixStage));
+	const mixable = $derived(mixAvailability(room, drawing));
+	// The coupons in play change only when a coupon gets an award: fetched again after a tirada.
+	const poolKey = $derived([...room.winners.map((winner) => winner.entryNumber), ...prizeTiradas.map((row) => `${row.key}:${row.state}`), ...tiradas.map((row) => row.sequence)].join('|'));
+
+	async function openMix() {
+		if (!mixable.enabled) return;
+		ensureSound();
+		mixStage = { phase: 'loading', error: null };
+		if (mixPool?.key !== poolKey) {
+			const key = poolKey;
+			const answer = await act<{ coupons: UrnCouponsPayload }>('cupones', {});
+			if (!mixStage) return;
+			if (!answer.ok) {
+				mixStage = { phase: 'failed', error: answer.message };
+				return;
+			}
+			const coupons = urnCoupons(answer.data.coupons);
+			// The display order is shuffled once per load and walked mix after mix, so everyone passes in turn.
+			mixPool = { key, coupons, deck: mixDeck(coupons.length, `${campaign.id}:${Date.now()}`), cursor: 0 };
+			mixTotal = coupons.length;
+		}
+		if (!mixPool?.coupons.length) {
+			mixStage = { phase: 'failed', error: 'No quedan cupones en juego para mezclar.' };
+			return;
+		}
+		runMix();
+	}
+
+	function runMix() {
+		if (!mixPool || !mixStage) return;
+		const next = nextMix(mixPool.coupons, mixPool.deck, mixPool.cursor);
+		mixPool.cursor = next.cursor;
+		mixLanes = next.lanes;
+		mixRun += 1;
+		mixStage = { phase: 'mixing', error: null };
+		live = mixAnnouncement(mixTotal);
+		rattle(performance.now() + MIX_MS);
+		clearTimeout(mixTimer);
+		mixTimer = setTimeout(async () => {
+			if (!mixStage) return;
+			mixStage = { phase: 'mixed', error: null };
+			live = 'Listo: los cupones quedaron mezclados.';
+			await tick();
+			mixAgain?.focus();
+		}, MIX_MS);
+	}
+
+	/** The coupons tumbling in the drum, with the room's sound setting: short ticks at uneven gaps. */
+	function rattle(until: number) {
+		clearTimeout(rattleTimer);
+		const step = () => {
+			if (!mixStage || performance.now() >= until) return;
+			sound?.tick(0.15 + Math.random() * 0.35);
+			rattleTimer = setTimeout(step, 60 + Math.random() * 110);
+		};
+		step();
+	}
+
+	function closeMix() {
+		clearTimeout(mixTimer);
+		clearTimeout(rattleTimer);
+		mixStage = null;
+		mixLanes = [];
+	}
+
 	const broadcastHref = $derived(broadcast ? '?' : `?${BROADCAST_PARAM}`);
 </script>
 
@@ -755,11 +841,22 @@
 		<div><dt>Ronda</dt><dd>{campaign.round}</dd></div>
 	</dl>
 
+	{#snippet mixer()}
+		<div class="mixer">
+			<DrawUrnButton disabled={!mixable.enabled} mixing={mixStage?.phase === 'mixing'} describedby={broadcast ? undefined : 'mix-note'} onclick={openMix} />
+			{#if !broadcast}
+				<p id="mix-note" class="muted small">{MIX_NOTE}{#if mixable.reason} {mixable.reason}{/if}</p>
+			{/if}
+		</div>
+	{/snippet}
+
 	<div class="floor" class:single={!hasAppPrizes && !hasQuiniela}>
 		{#if hasAppPrizes || hasQuiniela}
 		<div class="main">
 		{#if hasAppPrizes}
-			<AppPrizeList rows={prizeRows} busy={Boolean(stage || prizeStage)} {broadcast} reason={room.appPrizes?.reason ?? null} ondraw={choosePrize} />
+			<AppPrizeList rows={prizeRows} {busy} {broadcast} reason={room.appPrizes?.reason ?? null} ondraw={choosePrize} actions={mixer} />
+		{:else}
+			{@render mixer()}
 		{/if}
 		{#if hasQuiniela}
 		<section class="quiniela" aria-labelledby="quiniela-title">
@@ -830,7 +927,7 @@
 
 		<div class="side">
 			{#if hasUnitTable}
-				<UnitTable rows={units} progress={tableProgress(units)} busy={Boolean(stage || prizeStage)} ondraw={chooseUnit} />
+				<UnitTable rows={units} progress={tableProgress(units)} {busy} ondraw={chooseUnit} />
 			{/if}
 			{#if room.quinielaDraw && room.appDraw.reason && room.appDraw.units.length && !broadcast}
 				<p class="muted small">{room.appDraw.reason}</p>
@@ -860,7 +957,7 @@
 								<span class="what">Tirada {row.sequence}: {tiradaUnit(row)}{row.attempt > 1 ? ` (intento ${row.attempt})` : ''}</span>
 								<span class="pick">{row.pick.entryNumber} · {row.pick.maskedName}</span>
 								<span class="proof">Entre {candidatesLabel(row.candidateCount)} · SHA-256 {onAirHash(row.candidateSha256)}</span>
-								<button type="button" class="link" disabled={Boolean(stage || prizeStage)} onclick={() => replay(row.sequence)}>Ver la animación</button>
+								<button type="button" class="link" disabled={busy} onclick={() => replay(row.sequence)}>Ver la animación</button>
 							</li>
 						{/each}
 					</ol>
@@ -884,7 +981,7 @@
 							<p class="coupon">{found.coupon}</p>
 							<p class="headline">{found.headline}</p>
 							{#if found.prize}<p class="result-prize">{found.prize}</p>{/if}
-							{#if found.identity}<p class="identity">{found.identity.name}{found.identity.place ? ` ${found.identity.place}` : ''}</p>{/if}
+							{#if found.identity}<p class="identity">{found.identity.name}</p>{/if}
 							{#if found.note}<p class="muted small">{found.note}</p>{/if}
 						</article>
 					{/if}
@@ -902,12 +999,8 @@
 			<div class="reel-area">
 				<AppDrawReel {strip} position={position} landed={stage.phase === 'landed'} />
 				{#if stage.phase === 'landed' && tirada}
-					<div class="winner">
-						<p class="winner-role">Ganador</p>
-						<p class="winner-number">{tirada.pick.entryNumber}</p>
-						<p class="winner-name">{tiradaWinnerName}</p>
-						<p class="winner-prize">{stage.row.label}</p>
-					</div>
+					<!-- S4: the card keeps moving until "Volver a la tabla"; S5: the exact coupon that won. -->
+					<WinnerGlow {...winnerCard(room.winners, { prizeId: tirada.prizeId, slot: tirada.slot, ...tirada.pick }, { role: 'Ganador', prize: stage.row.label })} />
 				{/if}
 			</div>
 			<div class="after">
@@ -945,12 +1038,7 @@
 				<AppDrawReel {strip} {position} landed={prizeStage.phase === 'landed'} />
 				{#if prizeStage.phase === 'landed' && currentPick}
 					{#key prizeStage.index}
-						<div class="winner">
-							<p class="winner-role">{prizePicks.length > 1 ? `Ganador ${prizeStage.index + 1} de ${prizePicks.length}` : 'Ganador'}</p>
-							<p class="winner-number">{currentPick.entryNumber}</p>
-							<p class="winner-name">{pickName(currentPick)}</p>
-							<p class="winner-prize">{currentPick.prizeTitle}</p>
-						</div>
+						<WinnerGlow {...winnerCard(room.winners, currentPick, { role: prizePicks.length > 1 ? `Ganador ${prizeStage.index + 1} de ${prizePicks.length}` : 'Ganador', prize: currentPick.prizeTitle })} />
 					{/key}
 				{/if}
 			</div>
@@ -987,6 +1075,32 @@
 					{#if lastPick || prizePicks.length === 0}
 						<button type="button" class="go" bind:this={prizeBack} onclick={closePrizeStage}>Volver a la lista</button>
 					{/if}
+				{/if}
+			</div>
+		</div>
+	{/if}
+
+	{#if mixStage}
+		<!-- S5: the urn. Presentation only: nothing here reaches a tirada or is stored. -->
+		<div class="stage mix-stage" role="dialog" aria-modal="true" aria-labelledby="mix-title">
+			<div class="stage-head">
+				<p class="role">{mixTotal ? `${candidatesLabel(mixTotal)} en juego` : 'Cupones en juego'}</p>
+				<h2 id="mix-title" class="stage-title">Mezcla de cupones</h2>
+			</div>
+			<DrawUrn lanes={mixLanes} mixing={mixStage.phase === 'mixing'} mix={mixRun} durationMs={MIX_MS} />
+			<div class="after">
+				{#if mixStage.phase === 'loading'}
+					<p class="muted">Preparando los cupones en juego…</p>
+				{:else if mixStage.phase === 'failed'}
+					<p class="notice error" role="alert">{mixStage.error}</p>
+					<button type="button" class="control" onclick={closeMix}>Volver</button>
+				{:else}
+					<p class="muted">Pasan los cupones en juego, con su número y el nombre de su titular abreviado. En cada mezcla pasan otros.</p>
+					{#if !broadcast}<p class="muted small">{MIX_NOTE}</p>{/if}
+					<div class="row">
+						<button type="button" class="go" bind:this={mixAgain} disabled={mixStage.phase === 'mixing'} onclick={runMix}>{mixStage.phase === 'mixing' ? 'Mezclando…' : 'Mezclar otra vez'}</button>
+						<button type="button" class="control" onclick={closeMix}>Volver</button>
+					</div>
 				{/if}
 			</div>
 		</div>
@@ -1511,48 +1625,16 @@
 		grid-area: 1 / 1;
 	}
 
-	.winner {
-		position: relative;
-		z-index: 1;
-		place-self: center;
-		max-width: 100%;
-		display: grid;
-		justify-items: center;
-		gap: 0.3rem;
-		padding: clamp(0.75rem, 2.5vh, 2.5rem) clamp(1.25rem, 5vw, 4.5rem);
-		background: var(--stage-bg);
-		border: 0.4rem solid var(--accent);
-		box-shadow: 0 0 0 100vmax color-mix(in srgb, var(--stage-bg) 55%, transparent);
-		animation: arrive 0.7s var(--ease-out) both;
+	/* "Mezclar" next to the prizes: the button, and for the operator only, what it does. */
+	.mixer {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 0.5rem 1rem;
 	}
 
-	.winner-role {
-		font-weight: 800;
-		font-size: clamp(1.1rem, 3.4vh, 2.2rem);
-		color: var(--accent);
-	}
-
-	.winner-number {
-		font: 800 clamp(3.5rem, min(17vh, 24vw), 14rem) / 0.9 var(--font-display);
-		font-variant-numeric: tabular-nums;
-		letter-spacing: 0.03em;
-	}
-
-	.winner-name {
-		font: 800 clamp(1.6rem, min(6vh, 9vw), 4.5rem) / 1 var(--font-display);
-	}
-
-	.winner-prize {
-		font-size: clamp(1rem, 3.2vh, 2rem);
-		font-weight: 600;
-		color: var(--stage-muted);
-	}
-
-	@keyframes arrive {
-		from {
-			opacity: 0;
-			scale: 0.55;
-		}
+	.mixer p {
+		max-width: 52ch;
 	}
 
 	.after {
@@ -1584,15 +1666,4 @@
 		}
 	}
 
-	@media (prefers-reduced-motion: reduce) {
-		.winner {
-			animation: fade 0.4s linear both;
-		}
-
-		@keyframes fade {
-			from {
-				opacity: 0;
-			}
-		}
-	}
 </style>

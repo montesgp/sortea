@@ -1,10 +1,11 @@
 <script lang="ts">
 	import CampaignBand from '#lib/components/CampaignBand.svelte';
 	import CampaignContent from '#lib/components/CampaignContent.svelte';
+	import CampaignTitle from '#lib/components/CampaignTitle.svelte';
 	import LinkPreview from '#lib/components/LinkPreview.svelte';
 	import ProductCard from '#lib/components/ProductCard.svelte';
 	import { campaignStatusLabel, publicStatus } from '#lib/format.js';
-	import { campaignShareImage } from '#lib/link-preview.js';
+	import { campaignShareImage, shopShareImage } from '#lib/link-preview.js';
 	import type { PageProps } from './$types';
 
 	let { data }: PageProps = $props();
@@ -15,11 +16,7 @@
 	const organization = $derived(data.site?.organization.name ?? '');
 	// The shop's own photo, then the campaign's, then the site's (owner feedback 2026-11-15d S4).
 	const seo = $derived(data.site?.content?.seo);
-	const shareImage = (origin: string) => {
-		if (seo?.shopImage) return new URL(seo.shopImage, origin).href;
-		const campaignImage = data.campaign ? campaignShareImage(data.campaign, origin) : null;
-		return campaignImage ?? (seo?.image ? new URL(seo.image, origin).href : null);
-	};
+	const shareImage = (origin: string) => shopShareImage(seo, data.campaign ? campaignShareImage(data.campaign, origin) : null, origin);
 	const description = $derived(data.campaign?.seo.description ?? data.campaign?.summary ?? `Productos digitales y físicos de ${organization}.`);
 </script>
 
@@ -30,7 +27,7 @@
 
 {#if data.origin}
 	<LinkPreview
-		title={data.featured ? `Participaciones por ${data.featured.title} | ${organization}` : `Tienda | ${organization}`}
+		title={data.featured ? `${data.featured.title} | ${organization}` : `Tienda | ${organization}`}
 		{description}
 		url={new URL('/tienda', data.origin).href}
 		image={shareImage(data.origin)}
@@ -41,17 +38,17 @@
 <!--
 	The shop is the page linked from social media, where the campaign is already
 	explained (owner feedback 2026-11-15 S1): a short heading that invites to buy
-	and take part (S2), the products right after it, and the campaign after the
+	and take part (S2), titled with the campaign as /sorteo is (2026-11-27 S3), the products right after it, and the campaign after the
 	last product, with everything its page shows (2026-11-15c S2).
 -->
 <section class="container page" id="productos" aria-labelledby="shop-title">
 	{#if data.featured && status}
-		<div class="hero" class:open>
+		<div class="hero">
 			<div class="chips">
 				<span class="chip {status.tone}" class:live={open}>{status.label}</span>
 				{#if data.featured.isDemo}<span class="chip neutral">Demostración</span>{/if}
 			</div>
-			<h1 id="shop-title"><span class="kicker">Participaciones por</span> <span class="campaign">{data.featured.title}</span></h1>
+			<CampaignTitle id="shop-title" title={data.featured.title} />
 			<!-- Only while a purchase gives chances: none once the coupons ran out (ADR 0014 §1). -->
 			{#if open && data.chances}<p class="invite">Cada compra te suma chances para ganar. Elegí tu producto y participá.</p>{/if}
 		</div>
@@ -100,24 +97,6 @@
 		margin-bottom: 0.75rem;
 	}
 
-	.hero h1 {
-		display: flex;
-		flex-direction: column;
-		gap: 0.15rem;
-		line-height: 0.95;
-	}
-
-	.kicker {
-		font-size: var(--step-1);
-		letter-spacing: 0.08em;
-		color: var(--muted);
-	}
-
-	.campaign {
-		font-size: var(--step-5);
-		color: var(--accent);
-	}
-
 	.invite {
 		margin: 0.85rem 0 0;
 		font-size: var(--step-1);
@@ -135,14 +114,6 @@
 			margin-bottom: 0.5rem;
 		}
 
-		.kicker {
-			font-size: var(--step-0);
-		}
-
-		.campaign {
-			font-size: var(--step-4);
-		}
-
 		.invite {
 			margin-top: 0.6rem;
 			font-size: var(--step-0);
@@ -153,8 +124,8 @@
 		}
 	}
 
-	/* Motion invites without getting in the way: a staggered entrance, a light sweep over the
-	   campaign name now and then, and the open pill's dot breathing. None with reduced motion (S2). */
+	/* Motion invites without getting in the way: a staggered entrance and the open pill's dot
+	   breathing. None with reduced motion (S2). */
 	@media (prefers-reduced-motion: no-preference) {
 		.hero > * {
 			animation: rise 0.6s cubic-bezier(0.2, 0.7, 0.2, 1) both;
@@ -168,14 +139,6 @@
 			animation-delay: 0.16s;
 		}
 
-		.hero.open .campaign {
-			background: linear-gradient(100deg, var(--accent) 40%, color-mix(in srgb, var(--accent) 35%, white) 50%, var(--accent) 60%) 0 0 / 250% 100%;
-			-webkit-background-clip: text;
-			background-clip: text;
-			color: transparent;
-			animation: sweep 4.5s ease-in-out 0.8s infinite;
-		}
-
 		.chip.live::before {
 			animation: breathe 1.6s ease-in-out infinite;
 		}
@@ -185,16 +148,6 @@
 		from {
 			opacity: 0;
 			transform: translateY(0.75rem);
-		}
-	}
-
-	@keyframes sweep {
-		0% {
-			background-position: 100% 0;
-		}
-		45%,
-		100% {
-			background-position: 0 0;
 		}
 	}
 

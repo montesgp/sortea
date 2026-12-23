@@ -19,3 +19,12 @@ export function campaignShareImage(campaign: ShareableCampaign, origin: string):
 		null;
 	return image ? new URL(image, origin).href : null;
 }
+
+/**
+ * The photo a shared shop or /sorteo link shows (owner feedback 2026-11-15d S4, 2026-12-04): the site's
+ * shop photo, then the campaign's (`campaignShareImage`), then the site's own; both pages share one.
+ */
+export function shopShareImage(seo: { image?: string | null; shopImage?: string | null } | null | undefined, campaignImage: string | null, origin: string): string | null {
+	if (seo?.shopImage) return new URL(seo.shopImage, origin).href;
+	return campaignImage ?? (seo?.image ? new URL(seo.image, origin).href : null);
+}

@@ -85,17 +85,22 @@ export async function orderResendRoutes(app: FastifyInstance) {
 				throw new ApiError(429, 'resend_limit', `Ya reenviaste esta compra ${RESENDS_PER_DAY} veces en las últimas 24 horas. Probá de nuevo más tarde.`);
 			}
 
-			const previous = order.buyer.email;
+			// A paid direct-link order whose Mercado Pago payer gave no email has no address to correct (odd/tasks/direct-raffle-checkout.md S6).
+			const { buyer, contactId } = order;
+			if (!buyer?.email || !contactId) {
+				throw new ApiError(409, 'order_not_resendable', 'Esta compra no tiene un email de compra para reenviar: solo se reenvían las compras pagadas.');
+			}
+			const previous = buyer.email;
 			const to = body.email ?? previous;
 			const emailCorrected = to !== previous;
 			const actor = { organizationId: admin.tenant.id, actorType: actorType(admin), actorId: admin.identity.userId, targetType: 'order', targetId: order.id } as const;
 			if (emailCorrected) {
 				await tx
 					.update(s.orders)
-					.set({ buyer: { ...order.buyer, email: to }, updatedAt: now })
+					.set({ buyer: { ...buyer, email: to }, updatedAt: now })
 					.where(eq(s.orders.id, order.id));
-				const contactEmailUpdated = await followContact(tx, order, previous, to, now);
-				const closed = await closeOldAddress(tx, order, previous, contactEmailUpdated, now);
+				const contactEmailUpdated = await followContact(tx, { id: order.id, contactId }, previous, to, now);
+				const closed = await closeOldAddress(tx, { id: order.id, contactId }, previous, contactEmailUpdated, now);
 				await audit(tx, { ...actor, action: 'order.email_corrected', metadata: { from: maskEmail(previous), to: maskEmail(to), contactEmailUpdated, ...closed } });
 				await publishOpsEvent(tx, admin.tenant.id, 'order.updated', order.id);
 			}
@@ -112,7 +117,7 @@ export async function orderResendRoutes(app: FastifyInstance) {
  * the contact has it, no other order of the contact uses it, and no Consultar code sent to it was
  * ever verified. Returns whether it moved.
  */
-async function followContact(tx: Tx, order: typeof s.orders.$inferSelect, previous: string, next: string, now: Date): Promise<boolean> {
+async function followContact(tx: Tx, order: { id: string; contactId: string }, previous: string, next: string, now: Date): Promise<boolean> {
 	const [contact] = await tx.select().from(s.contacts).where(eq(s.contacts.id, order.contactId)).for('update');
 	if (!contact || contact.email !== previous || contact.emailVerifiedAt) return false;
 	const [elsewhere] = await tx
@@ -136,7 +141,7 @@ async function followContact(tx: Tx, order: typeof s.orders.$inferSelect, previo
  * - the open Consultar sessions opened with those codes.
  * Other people who use the same address keep theirs: everything is scoped to this order's contact.
  */
-async function closeOldAddress(tx: Tx, order: typeof s.orders.$inferSelect, previous: string, contactMoved: boolean, now: Date) {
+async function closeOldAddress(tx: Tx, order: { id: string; contactId: string }, previous: string, contactMoved: boolean, now: Date) {
 	const grants = await tx
 		.update(s.downloadGrants)
 		.set({ expiresAt: now })

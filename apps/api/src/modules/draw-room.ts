@@ -1,5 +1,5 @@
 import { and, count, desc, eq, inArray, schema as s, sql, type Tx } from '@sortea/db';
-import { maskHolderName, padEntryNumber, resolveMediaRefs, slotState, type SlotAward } from '@sortea/domain';
+import { padEntryNumber, resolveMediaRefs, slotState, type SlotAward } from '@sortea/domain';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { requireAdmin } from '../lib/admin-context';
@@ -7,7 +7,7 @@ import { notFound, parse } from '../lib/errors';
 import type { AppDeps } from '../context';
 import { appDrawUnitsView } from './app-draw';
 import { appPrizesView } from './app-prize-draw';
-import { awardSource, prizeOrder, roundManifest } from './awards';
+import { awardSource, holderName, prizeOrder, roundManifest } from './awards';
 import { rehearsalView } from './rehearsal';
 import { winnerIdentities } from './winners';
 
@@ -17,7 +17,8 @@ import { winnerIdentities } from './winners';
  * general data, its prizes, the eligible coupons counted, the round's manifest
  * hash, the round's Quiniela, the winners table and the in-app draw state.
  * Candidates appear by masked name ("Ju*** P."); the holders of the winners
- * table also by public name, city and chances, with no consent to ask, as in the
+ * table also by public name and chances (never city, direct-raffle-checkout
+ * S25), with no consent to ask, as in the
  * live coupon lookup (`winnerIdentities`, owner-feedback-2026-11-14 S3). Never
  * emails, documents, phones, addresses, amounts, orders, finance, audit or
  * settings.
@@ -72,7 +73,7 @@ async function winnersTable(tx: Tx, campaign: Campaign) {
 		role: award.role,
 		source: awardSource(award, prize),
 		entryNumber: padEntryNumber(entry.entryNumber, campaign.entryDigits),
-		maskedName: maskHolderName(buyer.firstName, buyer.lastName),
+		maskedName: holderName(buyer),
 		identity: identities.get(entry.id)!
 	}));
 }

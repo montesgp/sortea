@@ -4,20 +4,28 @@
 	 * important promise of the platform, so it stands out on cards, in the
 	 * chooser and in the cart. The count always comes from the API's locked
 	 * rules; this only shows it. `mini` is the checkout summary's, a size smaller
-	 * than the cart's (console polish 2026-11-11, S7).
+	 * than the cart's (console polish 2026-11-11, S7). `ticket` is /sorteo's
+	 * option card (owner feedback 2026-11-27 S2): the same ticket, large and
+	 * stacked, without the campaign, which is the page's title there; a span, so
+	 * it fits inside the card's label.
 	 */
-	let { count, campaign, lead, size = 'card' }: { count: number; campaign: string; lead?: string; size?: 'card' | 'line' | 'total' | 'mini' } = $props();
+	let {
+		count,
+		campaign,
+		lead,
+		size = 'card'
+	}: { count: number; campaign?: string; lead?: string; size?: 'card' | 'line' | 'total' | 'mini' | 'ticket' } = $props();
 </script>
 
-<p class="chances-badge {size}">
+<svelte:element this={size === 'ticket' ? 'span' : 'p'} class="chances-badge {size}">
 	<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8a2 2 0 0 0 2-2h14a2 2 0 0 0 2 2v2a2 2 0 0 0 0 4v2a2 2 0 0 0-2 2H5a2 2 0 0 0-2-2v-2a2 2 0 0 0 0-4z" /><path d="M9 6v12" stroke-dasharray="2 2" /></svg>
 	<span class="text">
 		{#if lead}<span class="lead">{lead}</span>{/if}
 		<strong class="count">+{count}</strong>
 		<span class="unit">{count === 1 ? 'chance' : 'chances'}</span>
-		<span class="for">para {campaign}</span>
+		{#if campaign}<span class="for">para {campaign}</span>{/if}
 	</span>
-</p>
+</svelte:element>
 
 <style>
 	/* Gold reads as "prize" next to any tenant accent; a tenant theme may set --chances and --chances-text. */
@@ -115,6 +123,35 @@
 
 	.total .count {
 		font-size: 2em;
+	}
+
+	/* The ticket of a card that is only chances: the icon over the number, the word below. */
+	.ticket {
+		display: flex;
+		flex-direction: column;
+		justify-content: center;
+		gap: 0.3rem;
+		width: 100%;
+		min-height: 6.5rem;
+		padding: 0.7rem 0.3rem 0.6rem;
+		border-radius: var(--radius-sm);
+		font-size: var(--step--1);
+	}
+
+	.ticket svg {
+		width: 1.6em;
+		height: 1.6em;
+	}
+
+	.ticket .text {
+		flex-direction: column;
+		align-items: center;
+		row-gap: 0.15rem;
+	}
+
+	.ticket .count {
+		font-size: clamp(2.1rem, 1.6rem + 3vw, 3rem);
+		letter-spacing: -0.02em;
 	}
 
 	@media (prefers-reduced-motion: no-preference) {

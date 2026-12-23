@@ -288,7 +288,8 @@ describe('the draw of the vacant moto', () => {
 		expect(unit.source).toBe('app_draw');
 		expect(unit.entryNumber).toBe(Number(drawn.pick.entryNumber));
 		const holder = buyers[Math.floor(unit.entryNumber / 2)]!;
-		expect(unit.identity).toEqual({ name: `${holder.firstName} ${holder.lastName}`, city: 'Cafayate', chances: 2 });
+		expect(unit.identity).toEqual({ name: `${holder.firstName} ${holder.lastName}`, chances: 2 });
+		expect(JSON.stringify(winners)).not.toContain('Cafayate');
 		expect(winners.find((prize) => prize.title === '$100.000')!.units[0]!.source).toBe('quiniela');
 	});
 });

@@ -1,7 +1,8 @@
 import { z } from 'zod';
 import { MAX_PER_ORDER_LIMIT } from './catalog-admin';
+import { checkoutContextInputSchema, returnStatusSchema } from './checkout-context';
 import { countryCodeSchema } from './geo';
-import { documentTypes } from './identity';
+import { documentTypes, payerIdentityTypes } from './identity';
 import { attributionSchema } from './tracking';
 
 /** Request contracts shared by the web BFF and the API. */
@@ -77,7 +78,9 @@ export const checkoutRequestSchema = z
 		consents: consentsSchema,
 		campaignSlug: z.string().max(80).optional(),
 		/** The links the buyer came through (odd/tasks/tracking-links.md S3). Malformed attribution is dropped, never a reason to refuse the purchase. */
-		attribution: attributionSchema.optional().catch(undefined)
+		attribution: attributionSchema.optional().catch(undefined),
+		/** How the buyer reached the payment (odd/tasks/checkout-insights.md S2); dropped when malformed, like the attribution. */
+		context: checkoutContextInputSchema.optional().catch(undefined)
 	})
 	.superRefine((value, ctx) => {
 		if (value.delivery.method !== 'shipping') return;
@@ -93,6 +96,32 @@ export const checkoutRequestSchema = z
 		}
 	});
 export type CheckoutRequest = z.infer<typeof checkoutRequestSchema>;
+
+/**
+ * A direct-link order from /enlaces (odd/tasks/direct-raffle-checkout.md S1, S3): no buyer, cart or
+ * price from the client; the product comes from the link page setting. Only the links the buyer
+ * came through, dropped when malformed like on the cart's checkout. /sorteo may name the option the
+ * buyer picked (odd/tasks/sorteo-route.md S4, S6), only by its id: the API checks, prices and counts it.
+ */
+export const directOrderRequestSchema = z
+	.object({
+		attribution: attributionSchema.optional().catch(undefined),
+		variantId: z.uuid().optional(),
+		// How the buyer reached the payment (odd/tasks/checkout-insights.md S2); a malformed one is dropped.
+		context: checkoutContextInputSchema.optional().catch(undefined)
+	})
+	.default({ attribution: undefined });
+export type DirectOrderRequest = z.infer<typeof directOrderRequestSchema>;
+
+/**
+ * A buyer identity read from Mercado Pago's payer on a direct-link order (odd/tasks/direct-raffle-checkout.md
+ * S5): never typed on a form, so the forms keep `documentTypes`. `normalizeDocument` checks the number.
+ */
+export const payerIdentitySchema = z.object({
+	type: z.enum(payerIdentityTypes),
+	number: z.string().trim().min(1).max(20)
+});
+export type PayerIdentity = z.infer<typeof payerIdentitySchema>;
 
 export const lookupStartSchema = z.object({
 	documentType: z.enum(documentTypes),
@@ -110,10 +139,26 @@ export const receiptLookupSchema = z.object({
 });
 
 /**
+ * The return page tells the API the buyer came back from Mercado Pago (odd/tasks/checkout-insights.md
+ * S2), authorised by the receipt like the status check, never by the reference alone.
+ */
+export const returnRecordSchema = receiptLookupSchema.extend({ status: returnStatusSchema });
+
+/**
  * The checkout email, trimmed and lowercased as orders store it, then checked like the checkout's.
  * The admin's correction of an order's email uses it too (odd/tasks/checkout-two-steps.md S5).
  */
 export const orderEmailSchema = z.string().trim().toLowerCase().pipe(buyerSchema.shape.email);
+
+const buyerNamePart = (what: string) =>
+	z
+		.string(`Ingresá el ${what}`)
+		.trim()
+		.min(1, `Ingresá el ${what}`)
+		.max(80, `El ${what} puede tener hasta 80 caracteres`);
+
+/** The buyer's first and last name set by hand in the order detail (odd/tasks/order-buyer-data.md S3). */
+export const buyerNameSchema = z.object({ firstName: buyerNamePart('nombre'), lastName: buyerNamePart('apellido') });
 
 /** Sending a purchase email again, optionally to a corrected email; `requestId` makes a repeated post send once (S5). */
 export const orderResendSchema = z.object({

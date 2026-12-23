@@ -68,14 +68,23 @@ export interface PaidOrderView {
 	readonly downloads: readonly { filename: string; url: string }[];
 	/**
 	 * Coupons per campaign, padded to its `entryDigits` when shown (ADR 0014 §1), with the
-	 * campaign's ticket (a PNG) when it could be rendered (owner feedback 2026-11-10 S9).
+	 * campaign's ticket (a PNG) when it could be rendered (owner feedback 2026-11-10 S9), and the
+	 * chances the buyer holds in the campaign up to this purchase and in how many purchases
+	 * (odd/tasks/raffle-upgrade-2026-12-23.md S3).
 	 */
-	readonly entries: readonly { campaign: string; numbers: readonly number[]; entryDigits: number; ticket?: Uint8Array }[];
+	readonly entries: readonly { campaign: string; numbers: readonly number[]; entryDigits: number; ticket?: Uint8Array; held?: { count: number; orders: number } }[];
 	readonly deliveryMethod: 'digital' | 'pickup' | 'shipping';
 	readonly downloadHours: number;
 }
 
 const chances = (count: number) => (count === 1 ? '1 chance' : `${count} chances`);
+
+/** "En total tenés 160 chances para Moto 0 km en 3 compras.", only for a buyer who bought before in the campaign (S3). */
+function heldLine(group: PaidOrderView['entries'][number]): string | null {
+	if (!group.held || group.held.orders < 2) return null;
+	const count = new Intl.NumberFormat('es-AR');
+	return `En total tenés ${count.format(group.held.count)} chances para ${group.campaign} en ${count.format(group.held.orders)} compras.`;
+}
 
 /**
  * Each ticket goes once, as the inline image the body shows (`cid:`), which the buyer saves on the
@@ -112,7 +121,12 @@ ${order.downloads.map((download) => `<p>${button(download.url, `Descargar ${down
 	const entries = order.entries.length
 		? `<h2 style="font-size:16px;margin:24px 0 8px">Tus chances</h2>
 <p style="font-size:13px;color:#5b5b5b">Cada chance es un cupón numerado para el sorteo.</p>
-${order.entries.map((group) => `${ticketHtml(group)}<p style="margin:4px 0">${escape(group.campaign)}: ${chances(group.numbers.length)} ${group.numbers.map((number) => `<strong>${formatEntryNumber(number, group.entryDigits)}</strong>`).join(', ')}</p>`).join('')}`
+${order.entries
+				.map((group) => {
+					const held = heldLine(group);
+					return `${ticketHtml(group)}<p style="margin:4px 0">${escape(group.campaign)}: ${chances(group.numbers.length)} ${group.numbers.map((number) => `<strong>${formatEntryNumber(number, group.entryDigits)}</strong>`).join(', ')}</p>${held ? `<p style="margin:4px 0;font-size:13px;color:#5b5b5b">${escape(held)}</p>` : ''}`;
+				})
+				.join('')}`
 		: '';
 	const delivery =
 		order.deliveryMethod === 'pickup'
@@ -136,7 +150,10 @@ ${delivery}${downloads}${entries}
 			...order.items.map((item) => `- ${item.name} × ${item.quantity}: ${money(item.lineTotalMinor)}`),
 			`Total: ${money(order.totalMinor)}`,
 			...order.downloads.map((download) => `Descargar ${download.filename}: ${download.url}`),
-			...order.entries.map((group) => `Tus chances para ${group.campaign} (${group.numbers.length}): ${group.numbers.map((number) => formatEntryNumber(number, group.entryDigits)).join(', ')}`),
+			...order.entries.flatMap((group) => [
+				`Tus chances para ${group.campaign} (${group.numbers.length}): ${group.numbers.map((number) => formatEntryNumber(number, group.entryDigits)).join(', ')}`,
+				...(heldLine(group) ? [heldLine(group)!] : [])
+			]),
 			`Consultá tus compras en ${brand.origin}/consulta`
 		].join('\n'),
 		...(tickets.size

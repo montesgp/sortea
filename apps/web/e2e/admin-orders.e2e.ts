@@ -35,6 +35,26 @@ for (const width of [1366, 390]) {
 	});
 }
 
+// Owner feedback 2026-11-17 S1: paid orders by default; "Todos" lists every status and stays in the address.
+test('lists paid orders by default and every status with Todos', async ({ page }) => {
+	await signIn(page);
+	await expect(page.getByLabel('Estado')).toHaveValue('paid');
+	await expect(page.getByRole('link', { name: 'Limpiar' })).toHaveCount(0);
+	const paid = Number((await page.getByText(/^\d+ pedidos\./).textContent())!.split(' ')[0]);
+	for (const chip of await page.locator('tbody .chip').allTextContents()) expect(chip).toBe('Pagada');
+
+	await page.getByLabel('Estado').selectOption('todos');
+	await page.getByRole('button', { name: 'Filtrar' }).click();
+	await expect(page).toHaveURL(/status=todos/);
+	await expect(page.getByLabel('Estado')).toHaveValue('todos');
+	const all = Number((await page.getByText(/^\d+ pedidos\./).textContent())!.split(' ')[0]);
+	expect(all).toBeGreaterThanOrEqual(paid);
+
+	await page.getByRole('link', { name: 'Limpiar' }).click();
+	await expect(page.getByLabel('Estado')).toHaveValue('paid');
+	await expect(page.getByText(`${paid} pedidos.`)).toBeVisible();
+});
+
 test('filters orders by Desde and Hasta, keeps them in the URL and refuses a reversed range', async ({ page }) => {
 	await signIn(page);
 	const all = Number((await page.getByText(/^\d+ pedidos\./).textContent())!.split(' ')[0]);

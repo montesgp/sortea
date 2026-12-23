@@ -2,10 +2,13 @@ import { and, count, eq, inArray, schema as s, type Tx } from '@sortea/db';
 import { slotState, type SlotAward } from '@sortea/domain';
 import { awardSource, prizeOrder, publishedRounds, type AwardSource } from './awards';
 
-/** A winner's public identity: never document, email, phone or address (S5, owner-feedback-2026-11-14 S3). */
+/**
+ * A winner's public identity: name and chances only. Never city
+ * (direct-raffle-checkout S25: staff asks the winner where to deliver),
+ * document, email, phone or address (S5, owner-feedback-2026-11-14 S3).
+ */
 export interface PublicWinnerIdentity {
 	name: string;
-	city: string | null;
 	/** Eligible coupons the person holds in the campaign, from every purchase. */
 	chances: number;
 }
@@ -35,7 +38,7 @@ export interface PublicWinnersPrize {
  * are published. Awards are public with their round's results, as on the
  * transparency page (ADR 0014 §5). Each unit lists the person holding it: the
  * winner, or the alternate who took the unit after the winner was passed over,
- * with name, city and chances. Only those fields leave the API.
+ * with name and chances. Only those fields leave the API.
  */
 export async function publicWinners(tx: Tx, campaignId: string): Promise<PublicWinnersPrize[] | null> {
 	const published = await publishedRounds(tx, campaignId);
@@ -84,7 +87,7 @@ export async function publicWinners(tx: Tx, campaignId: string): Promise<PublicW
 
 /**
  * The public identity of each given coupon's holder, keyed by entry id: the
- * buyer's name and city from the purchase holding the coupon, and the chances
+ * buyer's name from the purchase holding the coupon, and the chances
  * the person holds in the campaign (owner-feedback-2026-11-14 S3: no consent).
  * The caller decides which coupons qualify: winners once results are published
  * (S5), award holders during the live draw (S7).
@@ -113,7 +116,6 @@ export async function winnerIdentities(
 		if (!buyer) continue;
 		identities.set(entry.id, {
 			name: `${buyer.firstName} ${buyer.lastName}`.trim(),
-			city: buyer.city ?? null,
 			chances: chances.find((row) => row.contactId === entry.contactId)?.value ?? 0
 		});
 	}

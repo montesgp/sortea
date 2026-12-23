@@ -67,9 +67,19 @@ describe('newCampaignFromForm', () => {
 			opensAt: 'Escribí la fecha como dd/mm/aaaa, por ejemplo 25/12/2026',
 			closesAt: 'La fecha 31/02/2027 no existe',
 			drawAt: 'Escribí la hora como hh:mm, de 00:00 a 23:59',
-			chancesPerProduct: 'Las chances por unidad son un número entero de 0 a 100'
+			chancesPerProduct: 'Las chances por unidad son un número entero de 0 a 150'
 		});
 		expect(read.values).toMatchObject({ title: 'Honda Wave 0 km', opensAt: 'mañana', opensAtTime: '10:00', drawAtTime: '24:00', chances: { [productId]: '1,5' } });
+	});
+
+	// 150 since odd/tasks/raffle-upgrade-2026-12-23.md S2 (100 before).
+	it('takes chances up to 150 per unit and names 151 as wrong', () => {
+		const top = form({});
+		top.set(`chances.${productId}`, '150');
+		expect(newCampaignFromForm(top)).toMatchObject({ errors: {}, body: { chancesPerProduct: { [productId]: 150 } } });
+		const over = form({});
+		over.set(`chances.${productId}`, '151');
+		expect(newCampaignFromForm(over)).toMatchObject({ errors: { chancesPerProduct: 'Las chances por unidad son un número entero de 0 a 150' }, body: null });
 	});
 
 	it('asks for the time of a date typed without it', () => {

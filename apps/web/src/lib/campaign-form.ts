@@ -1,3 +1,4 @@
+import { MAX_CHANCES_PER_UNIT } from '@sortea/domain';
 import { parseDateTimeInput } from './date-input.js';
 import { fromLocalInput } from './tz.js';
 
@@ -37,7 +38,7 @@ export function newCampaignFromForm(form: FormData): NewCampaignForm {
 	const chancesPerProduct: Record<string, number> = {};
 	for (const [productId, value] of Object.entries(chances)) {
 		const perUnit = Number(value || '0');
-		if (!Number.isInteger(perUnit) || perUnit < 0 || perUnit > 100) errors.chancesPerProduct = 'Las chances por unidad son un número entero de 0 a 100';
+		if (!Number.isInteger(perUnit) || perUnit < 0 || perUnit > MAX_CHANCES_PER_UNIT) errors.chancesPerProduct = `Las chances por unidad son un número entero de 0 a ${MAX_CHANCES_PER_UNIT}`;
 		else if (perUnit > 0) chancesPerProduct[productId] = perUnit;
 	}
 	if (Object.keys(errors).length > 0) return { values, errors, body: null };

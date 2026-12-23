@@ -66,6 +66,19 @@ export const orderStatusLabel: Record<string, { label: string; tone: 'ok' | 'war
 	expired: { label: 'Vencida', tone: 'neutral' }
 };
 
+/**
+ * What the time of an order in the dashboard's recent activity is, by its status (odd/tasks/order-buyer-data.md S5):
+ * the API sends the creation, the payment, the deadline or the last change to match.
+ */
+export const orderActivityLabel: Record<string, string> = {
+	pending_payment: 'Creado',
+	paid: 'Pagado',
+	payment_failed: 'Pago rechazado',
+	refunded: 'Reintegrado',
+	charged_back: 'Contracargo',
+	expired: 'Venció'
+};
+
 export const prizeKindLabel: Record<string, string> = {
 	vehicle: 'Vehículo',
 	cash: 'Dinero',

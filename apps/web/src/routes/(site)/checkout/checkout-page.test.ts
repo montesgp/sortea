@@ -52,6 +52,8 @@ describe('checkout document field (S5)', () => {
 		const select = /<select id="documentType"[\s\S]*?<\/select>/.exec(html)?.[0] ?? '';
 		expect([...select.matchAll(/<option value="([A-Z]+)"/g)].map((match) => match[1])).toEqual(['DNI', 'CUIT', 'PASSPORT']);
 		expect(select).toMatch(/<option value="CUIT" selected/);
+		// odd/tasks/buyer-identity-dni.md S1: the option reads «CUIT/CUIL».
+		expect([...select.matchAll(/<option [^>]*>([^<]+)</g)].map((match) => match[1])).toEqual(['DNI', 'CUIT/CUIL', 'Pasaporte']);
 		expect(numberInput(html)).toContain('name="documentNumber"');
 		expect(numberInput(html)).toContain('value="27000000000"');
 	});

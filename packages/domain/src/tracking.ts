@@ -18,7 +18,23 @@ export const trackingCodeSchema = z.string().regex(/^[a-z0-9]{8}$/);
 /** Touches a visitor's cookie remembers, and a checkout forwards, at most. */
 export const MAX_TRACKING_TOUCHES = 10;
 
-/** What the back office types to create a link: the video's name, its network and an optional note. */
+/**
+ * Where a link lands (odd/tasks/sorteo-route.md S3): the home page, the link page or the raffle page.
+ * Links saved before the choice existed land on the home page; the capture of `src` is the same on all three.
+ */
+export const trackingDestinations = ['home', 'links', 'raffle'] as const;
+export type TrackingDestination = (typeof trackingDestinations)[number];
+export const trackingDestinationSchema = z.enum(trackingDestinations);
+export const trackingDestinationLabels: Record<TrackingDestination, string> = { home: 'Inicio', links: 'Enlaces', raffle: 'Sorteo' };
+
+const destinationPaths: Record<TrackingDestination, string> = { home: '/', links: '/enlaces', raffle: '/sorteo' };
+
+/** The address to paste in the video: the destination on the organization's origin with `?src=<code>`. */
+export function trackingLinkUrl(origin: string, destination: TrackingDestination, code: string): string {
+	return `${origin}${destinationPaths[destination]}?src=${code}`;
+}
+
+/** What the back office types to create a link: the video's name, its network, an optional note and where it lands (the home page when left out). */
 export const trackingLinkInputSchema = z.object({
 	name: z.string().trim().min(2).max(80),
 	channel: trackingChannelSchema,
@@ -27,9 +43,13 @@ export const trackingLinkInputSchema = z.object({
 		.trim()
 		.max(300)
 		.optional()
-		.transform((note) => note || undefined)
+		.transform((note) => note || undefined),
+	destination: trackingDestinationSchema.optional()
 });
 export type TrackingLinkInput = z.infer<typeof trackingLinkInputSchema>;
+
+/** What the back office changes on an existing link: where it lands. */
+export const trackingLinkUpdateSchema = z.object({ destination: trackingDestinationSchema });
 
 export const trackingTouchSchema = z.object({ code: trackingCodeSchema, at: z.coerce.date() });
 export type TrackingTouch = z.infer<typeof trackingTouchSchema>;

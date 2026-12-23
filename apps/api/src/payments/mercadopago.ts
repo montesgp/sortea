@@ -1,6 +1,6 @@
 import { mapMercadoPagoStatus, minorToDecimalString, parseDecimalMinor } from '@sortea/domain';
-import type { PaymentProvider, ProviderCredentials, ProviderPayment } from './provider';
-import { isOrderId, ProviderError } from './provider';
+import type { PaymentProvider, ProviderCredentials, ProviderPayer, ProviderPayment } from './provider';
+import { isOrderId, isPublicHttpsUrl, ProviderError } from './provider';
 
 const baseUrl = 'https://api.mercadopago.com';
 
@@ -14,6 +14,8 @@ interface MercadoPagoOrder {
 	currency?: string | null;
 	user_id?: string | number | null;
 	last_updated_date?: string | null;
+	/** Only the email, and only when someone set it (odd/tasks/direct-raffle-checkout.md L3). */
+	payer?: { email?: string | null } | null;
 	transactions?: {
 		payments?: { id: string; status?: string | null; reference_id?: string | null; reference?: { id?: string | null } | null }[];
 		refunds?: { id: string; amount?: string | null; status?: string | null }[];
@@ -21,8 +23,26 @@ interface MercadoPagoOrder {
 	} | null;
 }
 
-/** The fields of a payment (`GET /v1/payments/{id}`) that state the money: the Orders API omits them. */
+/** A phone as the Payments API reports it; Mercado Pago may send it with empty values (odd/tasks/order-buyer-data.md L2). */
+interface MercadoPagoPhone {
+	area_code?: string | number | null;
+	number?: string | number | null;
+}
+
+/** The fields of a payment (`GET /v1/payments/{id}`) that state the money and who paid: the Orders API omits them. */
 interface MercadoPagoPaymentMoney {
+	payer?: {
+		id?: string | number | null;
+		email?: string | null;
+		first_name?: string | null;
+		last_name?: string | null;
+		identification?: { type?: string | null; number?: string | null } | null;
+		phone?: MercadoPagoPhone | null;
+	} | null;
+	/** What the checkout said about the payer; Checkout Pro usually leaves it empty. */
+	additional_info?: { payer?: { first_name?: string | null; last_name?: string | null; phone?: MercadoPagoPhone | null } | null } | null;
+	/** The card of a card payment: its holder's name is the last place a name can come from. */
+	card?: { cardholder?: { name?: string | null } | null } | null;
 	fee_details?: { type?: string | null; amount?: number | string | null; fee_payer?: string | null }[] | null;
 	transaction_details?: { net_received_amount?: number | string | null } | null;
 	money_release_date?: string | null;
@@ -32,6 +52,11 @@ interface MercadoPagoPaymentMoney {
 type PaymentMoney = Pick<ProviderPayment, 'feeMinor' | 'netMinor' | 'releaseDate' | 'releaseStatus'>;
 
 const unknownMoney: PaymentMoney = { feeMinor: null, netMinor: null, releaseDate: null, releaseStatus: null };
+
+/** What the payment read adds to the order: its money and who paid. */
+type PaymentRead = PaymentMoney & Pick<ProviderPayment, 'payer'>;
+
+const unknownRead: PaymentRead = { ...unknownMoney, payer: null };
 
 /** Reports something worth a look without failing the read. Never pass credentials or personal data. */
 export type ProviderWarning = (message: string, details: Record<string, unknown>) => void;
@@ -71,6 +96,57 @@ export function paymentMoney(payment: MercadoPagoPaymentMoney): PaymentMoney {
 	};
 }
 
+/** A reported text, trimmed; missing, blank or not text is null. A numeric id is text too. */
+function reported(value: unknown): string | null {
+	const text = typeof value === 'number' && Number.isSafeInteger(value) ? String(value) : typeof value === 'string' ? value.trim() : '';
+	return text === '' ? null : text;
+}
+
+/** A reported object, or an empty one: Mercado Pago sends null, empty objects or other shapes for what it does not know. */
+function object<T extends object>(value: T | null | undefined): Partial<T> {
+	return value && typeof value === 'object' ? value : {};
+}
+
+/** "11 23456789": the area code and the number when there is a number; an area code alone is none. */
+function phoneOf(phone: MercadoPagoPhone | null | undefined): string | null {
+	const { area_code: area, number } = object(phone);
+	const digits = reported(number);
+	return digits ? [reported(area), digits].filter(Boolean).join(' ') : null;
+}
+
+/**
+ * The payer's name, from the first place that has one (odd/tasks/order-buyer-data.md S1, L2): `payer.first_name`
+ * and `last_name`, else `additional_info.payer`'s, both the payer's; else the card holder's name, kept whole in
+ * the first name because a card does not say which words are the last name.
+ */
+function nameOf(payment: MercadoPagoPaymentMoney): Pick<ProviderPayer, 'firstName' | 'lastName' | 'nameSource'> {
+	for (const payer of [object(payment.payer), object(object(payment.additional_info).payer)]) {
+		const [firstName, lastName] = [reported(payer.first_name), reported(payer.last_name)];
+		if (firstName || lastName) return { firstName, lastName, nameSource: 'payer' };
+	}
+	const holder = reported(object(object(payment.card).cardholder).name)?.replace(/\s+/g, ' ');
+	return holder ? { firstName: holder, lastName: '', nameSource: 'card' } : { firstName: null, lastName: null, nameSource: null };
+}
+
+/**
+ * Who paid, as the payment read states it (odd/tasks/direct-raffle-checkout.md L3, L6; order-buyer-data.md S1):
+ * `payer.id`, `payer.email` (else the order's `payer.email`), the name (`nameOf`), the phone (`payer.phone`,
+ * else `additional_info.payer.phone`), and `payer.identification` when it has both a type and a number.
+ * Mercado Pago guarantees none of them.
+ */
+export function paymentPayer(payment: MercadoPagoPaymentMoney, order: MercadoPagoOrder): ProviderPayer {
+	const payer = object(payment.payer);
+	const type = reported(payer.identification?.type);
+	const number = reported(payer.identification?.number);
+	return {
+		id: reported(payer.id),
+		email: reported(payer.email) ?? reported(order.payer?.email),
+		...nameOf(payment),
+		phone: phoneOf(payer.phone) ?? phoneOf(object(object(payment.additional_info).payer).phone),
+		identification: type && number ? { type, number } : null
+	};
+}
+
 /** Order statuses whose payment took money, so the Payments API can state its fees, net and release. */
 const moneyStatuses = new Set(['approved', 'refunded', 'charged_back']);
 /** Payment transaction statuses of the attempt that took the money. */
@@ -103,7 +179,9 @@ export function chargedPaymentId(order: MercadoPagoOrder): string | null {
  * - refunded: the processed refunds of `transactions.refunds[]`, or the whole amount for a
  *   refunded order that lists none;
  * - fees, net and release: the Orders API does not report them. `getOrder` reads them from the
- *   order's payment (`paymentMoney`); otherwise they stay unknown (ADR 0018).
+ *   order's payment (`paymentMoney`); otherwise they stay unknown (ADR 0018);
+ * - payer: unknown here; `getOrder` reads it from the same payment (`paymentPayer`);
+ * - operation number: the payment that took the money (`chargedPaymentId`), known without reading it.
  */
 export function orderToPayment(order: MercadoPagoOrder): ProviderPayment {
 	const amountMinor = minor(order.total_amount, 'total_amount');
@@ -123,7 +201,9 @@ export function orderToPayment(order: MercadoPagoOrder): ProviderPayment {
 		refundedMinor: order.status === 'refunded' && listed === 0 ? amountMinor : listed,
 		...unknownMoney,
 		updatedAt,
-		attempts: order.transactions?.payments?.length ?? 0
+		attempts: order.transactions?.payments?.length ?? 0,
+		operationId: chargedPaymentId(order),
+		payer: null
 	};
 }
 
@@ -132,6 +212,17 @@ export function expirationDuration(expiresAt: Date, now: Date): string {
 	const total = Math.max(60, Math.floor((expiresAt.getTime() - now.getTime()) / 1000));
 	const [hours, minutes, seconds] = [Math.floor(total / 3600), Math.floor((total % 3600) / 60), total % 60];
 	return `PT${hours ? `${hours}H` : ''}${minutes ? `${minutes}M` : ''}${seconds ? `${seconds}S` : ''}`;
+}
+
+/** The longest item description sent; a longer one is cut with an ellipsis. */
+export const ITEM_DESCRIPTION_MAX = 256;
+
+/** An item description on one line, trimmed and at most `ITEM_DESCRIPTION_MAX` characters; null when blank. */
+function itemDescription(value: string | undefined): string | null {
+	const text = value?.replace(/\s+/g, ' ').trim();
+	if (!text) return null;
+	const characters = Array.from(text);
+	return characters.length <= ITEM_DESCRIPTION_MAX ? text : `${characters.slice(0, ITEM_DESCRIPTION_MAX - 1).join('').trimEnd()}…`;
 }
 
 /** Mercado Pago Checkout Pro through the Orders API over plain HTTPS; no SDK so every field is explicit. */
@@ -158,24 +249,25 @@ export function createMercadoPagoProvider(
 	}
 
 	/**
-	 * The fees, net and release of the order's payment, read with the same account. One extra request,
-	 * only for an order that took money. A failed read (404 included) leaves them unknown and never
-	 * fails the order read: the confirmation keeps what it stored before.
+	 * The fees, net, release and payer of the order's payment, read with the same account. One extra
+	 * request, only for an order that took money. A failed read (404 included) leaves them unknown and
+	 * never fails the order read: the confirmation keeps what it stored before, and retries a
+	 * direct-link order that needs the payer (odd/tasks/direct-raffle-checkout.md L6).
 	 */
-	async function moneyOf(credentials: ProviderCredentials, order: MercadoPagoOrder): Promise<PaymentMoney> {
+	async function moneyOf(credentials: ProviderCredentials, order: MercadoPagoOrder): Promise<PaymentRead> {
 		const paymentId = chargedPaymentId(order);
-		if (!paymentId) return unknownMoney;
+		if (!paymentId) return unknownRead;
 		try {
 			const payment = await call<MercadoPagoPaymentMoney | null>(credentials, `/v1/payments/${paymentId}`);
-			return payment && typeof payment === 'object' ? paymentMoney(payment) : unknownMoney;
+			return payment && typeof payment === 'object' ? { ...paymentMoney(payment), payer: paymentPayer(payment, order) } : unknownRead;
 		} catch (error) {
-			warn('Mercado Pago payment read failed; fees, net and release stay unknown', {
+			warn('Mercado Pago payment read failed; fees, net, release and payer stay unknown', {
 				orderId: order.id,
 				paymentId,
 				status: error instanceof ProviderError ? error.status : null,
 				error: error instanceof ProviderError ? 'provider' : error instanceof Error ? error.name : 'unknown'
 			});
-			return unknownMoney;
+			return unknownRead;
 		}
 	}
 
@@ -191,8 +283,9 @@ export function createMercadoPagoProvider(
 				external_reference: request.orderReference,
 				expiration_time: expirationDuration(request.expiresAt, now()),
 				// A test seller refuses real parties, so in sandbox mode the buyer's data stays
-				// out and a Mercado Pago test buyer logs in to pay (spike L4).
-				...(request.sandbox
+				// out and a Mercado Pago test buyer logs in to pay (spike L4). A direct-link order has no
+				// payer: Mercado Pago tells who paid (odd/tasks/direct-raffle-checkout.md L3).
+				...(request.sandbox || !request.payer
 					? {}
 					: {
 							payer: {
@@ -202,13 +295,20 @@ export function createMercadoPagoProvider(
 								identification: { type: request.payer.documentType, number: request.payer.documentNumber }
 							}
 						}),
-				items: request.items.map((item) => ({
-					// Mercado Pago refuses an item code over 30 characters; a variant UUID (36) loses its hyphens and tail.
-					external_code: item.id.length <= 30 ? item.id : item.id.replace(/-/g, '').slice(0, 30),
-					title: item.title,
-					quantity: item.quantity,
-					unit_price: minorToDecimalString(item.unitPriceMinor)
-				})),
+				items: request.items.map((item) => {
+					const description = itemDescription(item.description);
+					return {
+						// Mercado Pago refuses an item code over 30 characters; a variant UUID (36) loses its hyphens and tail.
+						external_code: item.id.length <= 30 ? item.id : item.id.replace(/-/g, '').slice(0, 30),
+						title: item.title,
+						// What Checkout Pro may show of the product (checkout-insights L11); each only when known and usable.
+						...(description ? { description } : {}),
+						...(item.pictureUrl && isPublicHttpsUrl(item.pictureUrl) ? { picture_url: item.pictureUrl } : {}),
+						...(item.categoryId ? { category_id: item.categoryId } : {}),
+						quantity: item.quantity,
+						unit_price: minorToDecimalString(item.unitPriceMinor)
+					};
+				}),
 				config: {
 					statement_descriptor: request.statementDescriptor.slice(0, 22),
 					online: {

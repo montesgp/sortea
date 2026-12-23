@@ -26,7 +26,7 @@ test('the checkout keeps its required consents and asks no winner publicity choi
 	await expect(page.locator('input[name="terms"]')).not.toBeChecked();
 	await expect(page.locator('input[name="privacy"]')).not.toBeChecked();
 	await expect(page.locator('input[name="winnerPublicity"]')).toHaveCount(0);
-	const notice = page.getByText('Si ganás, publicamos tu nombre, tu apellido y tu ciudad; nunca tu documento, tu domicilio, tu email ni tu teléfono.');
+	const notice = page.getByText('Si ganás, publicamos tu nombre y tu apellido; nunca tu ciudad, tu documento, tu domicilio, tu email ni tu teléfono.');
 	// The notice comes with the chances: while the demo campaign is not open locally this cart gives none.
 	await expect(notice).toHaveCount(givesChances ? 1 : 0);
 });

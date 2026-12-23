@@ -8,7 +8,7 @@ import { parseKeyRing } from '@sortea/domain/server';
 import { z } from 'zod';
 import { createLogProvider, createResendProvider, createSmtpProvider, type NotificationProvider } from './notifications';
 import { createNightlyBackup } from './nightly-backup';
-import { claimBatch, expireOrders, processEvent, pruneOpsEvents, type WorkerDeps } from './processor';
+import { claimBatch, erasePurchaseContextPersonalData, expireOrders, processEvent, pruneOpsEvents, type WorkerDeps } from './processor';
 import { createReconciliationTrigger } from './reconciliation';
 
 const config = z
@@ -98,6 +98,8 @@ console.log(
 );
 let lastExpiry = 0;
 let lastPrune = 0;
+// The purchase context's address and city go after 90 days (odd/tasks/checkout-insights.md S4): checked daily, first at start.
+let lastContextRetention = 0;
 // First check 30 s after start, so a worker booting beside the API does not call it before it listens.
 let lastReconcile = Date.now() - RECONCILE_CHECK_MS + 30_000;
 // Reconciliation may take minutes; it runs beside the outbox loop, never twice at once.
@@ -116,6 +118,11 @@ while (running) {
 			const pruned = await pruneOpsEvents(deps);
 			if (pruned) console.log(`pruned ${pruned} old dashboard events`);
 			lastPrune = Date.now();
+		}
+		if (Date.now() - lastContextRetention > 86_400_000) {
+			const erased = await erasePurchaseContextPersonalData(deps);
+			if (erased) console.log(`erased the address and city of ${erased} purchase contexts older than 90 days`);
+			lastContextRetention = Date.now();
 		}
 		if (reconcile && !reconciling && Date.now() - lastReconcile > RECONCILE_CHECK_MS) {
 			lastReconcile = Date.now();

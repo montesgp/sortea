@@ -82,13 +82,25 @@ describe('chances in the campaign editor', () => {
 		expect(await storedRules()).toEqual(before);
 	});
 
-	it('accepts only whole chances from 0 to 100', async () => {
+	// 150 since odd/tasks/raffle-upgrade-2026-12-23.md S2 (100 before).
+	it('accepts only whole chances from 0 to 150', async () => {
 		const auth = await adminHeaders(ctx, tenant);
 		const before = await storedRules();
-		for (const chances of [101, -1, 1.5]) {
+		for (const chances of [151, -1, 1.5]) {
 			const response = await ctx.app.inject({ method: 'PUT', url: rulesUrl(), headers: auth, payload: { entriesPerUnit: { [tenant.manualVariantId]: chances } } });
 			expect(response.statusCode).toBe(400);
+			expect(response.json().error.code).toBe('invalid_request');
 		}
+		expect(await storedRules()).toEqual(before);
+
+		const saved = await ctx.app.inject({ method: 'PUT', url: rulesUrl(), headers: auth, payload: { entriesPerUnit: { [tenant.manualVariantId]: 150 } } });
+		expect(saved.statusCode, saved.body).toBe(200);
+		const after = await storedRules();
+		expect(after).toEqual([{ ...before[0]!, entryRule: { ...(before[0]!.entryRule as object), entriesPerUnit: { [tenant.manualVariantId]: 150 } } }]);
+		// Back to what the next tests expect.
+		const previous = before[0]!.entryRule as { entriesPerUnit: Record<string, number>; maxEntriesPerIdentity: number | null };
+		const restored = await ctx.app.inject({ method: 'PUT', url: rulesUrl(), headers: auth, payload: { entriesPerUnit: previous.entriesPerUnit, maxEntriesPerIdentity: previous.maxEntriesPerIdentity } });
+		expect(restored.statusCode, restored.body).toBe(200);
 		expect(await storedRules()).toEqual(before);
 	});
 

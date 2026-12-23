@@ -1,5 +1,6 @@
 <script lang="ts">
 	import LegalLink from '#lib/components/legal/LegalLink.svelte';
+	import PlatformCredit from '#lib/components/PlatformCredit.svelte';
 	import SocialLinks from '#lib/components/SocialLinks.svelte';
 	import type { SiteData } from '#lib/server/types.js';
 	import { whatsappHref } from '#lib/whatsapp.js';
@@ -34,6 +35,7 @@
 	</div>
 	<div class="container legal muted">
 		<p>© {year} {site.organization.name}. Los datos personales se tratan según la Ley 25.326. Podés pedir acceso, rectificación o supresión de tus datos por los canales de contacto de este sitio.</p>
+		<PlatformCredit />
 	</div>
 </footer>
 

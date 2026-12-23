@@ -1,9 +1,9 @@
-import { and, asc, eq, inArray, lt, publishOpsEvent, schema as s, sql, type DatabaseHandle, type Tx } from '@sortea/db';
-import { imageMediaRefSchema, resolveTheme, type CurrencyCode } from '@sortea/domain';
+import { and, asc, eq, inArray, isNotNull, lt, or, publishOpsEvent, schema as s, sql, type DatabaseHandle, type Tx } from '@sortea/db';
+import type { CurrencyCode } from '@sortea/domain';
 import { downloadTokenHash, generateToken, openSecret, type KeyRing } from '@sortea/domain/server';
+import { fetchTicketImage, loadTicketSite, orderTicketCampaigns, renderTicket, ticketBrand, ticketView, type TicketCampaign, type TicketImage } from '@sortea/ticket';
 import { PermanentDeliveryError, type NotificationProvider } from './notifications';
 import { orderPaidEmail, orderRevokedEmail, otpEmail, type Rendered } from './templates';
-import { readTicketImage, renderTicket, ticketView, type TicketBrand, type TicketImage } from './ticket';
 
 export const MAX_ATTEMPTS = 8;
 const DOWNLOAD_HOURS = 72;
@@ -38,69 +38,6 @@ export interface WorkerLog {
 /** A provider message may quote the recipient: logs keep its first two characters only. */
 function maskAddresses(text: string): string {
 	return text.replace(/([^\s@<>"'`:;,()]{1,2})[^\s@<>"'`:;,()]*@[^\s<>"'`:;,()]+/g, '$1***@***');
-}
-
-const LOGO_MAX_BYTES = 1_000_000;
-const REDIRECTS = new Set([301, 302, 303, 307, 308]);
-
-/** The body, read until it ends or passes `max` bytes; null when it passes or is empty. */
-async function readCapped(response: Response, max: number): Promise<Uint8Array | null> {
-	const reader = response.body?.getReader();
-	if (!reader) return null;
-	const chunks: Uint8Array[] = [];
-	let total = 0;
-	for (;;) {
-		const { done, value } = await reader.read();
-		if (done) break;
-		total += value.byteLength;
-		if (total > max) {
-			await reader.cancel().catch(() => {});
-			return null;
-		}
-		chunks.push(value);
-	}
-	return total > 0 ? new Uint8Array(Buffer.concat(chunks)) : null;
-}
-
-/** A redirect is followed only to the same origin as the logo, or to the files origin when one is configured. */
-function redirectTarget(response: Response, from: string, filesOrigin: string | null): string | null {
-	const location = response.headers.get('location');
-	if (!location) return null;
-	try {
-		const target = new URL(location, from);
-		if (target.username || target.password || !['https:', 'http:'].includes(target.protocol)) return null;
-		const allowed = [new URL(from).origin, ...(filesOrigin ? [new URL(filesOrigin).origin] : [])];
-		return allowed.includes(target.origin) ? target.href : null;
-	} catch {
-		return null;
-	}
-}
-
-/**
- * The organization's logo from its own site, for the ticket. Only PNG, JPEG and SVG, the formats
- * resvg draws (a WebP logo leaves the ticket with the organization's name), told by their bytes,
- * up to 1 MB and within a 3 second budget. At most one redirect is followed, and only to the same
- * origin or to `filesOrigin`; any other target is never contacted.
- */
-export async function fetchTicketImage(url: string, fetchImpl: typeof fetch = fetch, filesOrigin: string | null = null): Promise<TicketImage | null> {
-	try {
-		const signal = AbortSignal.timeout(3_000);
-		let response = await fetchImpl(url, { signal, redirect: 'manual' });
-		if (REDIRECTS.has(response.status)) {
-			await response.body?.cancel().catch(() => {});
-			const target = redirectTarget(response, url, filesOrigin);
-			if (!target) return null;
-			response = await fetchImpl(target, { signal, redirect: 'manual' });
-		}
-		if (!response.ok || Number(response.headers.get('content-length') ?? 0) > LOGO_MAX_BYTES) {
-			await response.body?.cancel().catch(() => {});
-			return null;
-		}
-		const bytes = await readCapped(response, LOGO_MAX_BYTES);
-		return bytes ? await readTicketImage(bytes) : null;
-	} catch {
-		return null;
-	}
 }
 
 type OutboxRow = typeof s.outboxEvents.$inferSelect;
@@ -179,72 +116,19 @@ async function handle(deps: WorkerDeps, tx: Tx, event: OutboxRow): Promise<void>
 }
 
 async function brandFor(deps: WorkerDeps, tx: Tx, organizationId: string) {
-	const [org] = await tx.select().from(s.organizations).where(eq(s.organizations.id, organizationId));
-	const [domain] = await tx
-		.select()
-		.from(s.organizationDomains)
-		.where(and(eq(s.organizationDomains.organizationId, organizationId), eq(s.organizationDomains.isPrimary, true)));
-	const [theme] = await tx
-		.select()
-		.from(s.organizationThemes)
-		.where(and(eq(s.organizationThemes.organizationId, organizationId), eq(s.organizationThemes.isActive, true)));
-	const host = domain?.hostname ?? null;
-	const local = !host || host === 'localhost' || host === '127.0.0.1' || host.endsWith('.localhost');
-	const origin = local ? withHost(deps.webFallbackOrigin, host) : `https://${host}`;
-	const tokens = resolveTheme(theme?.tokens ?? {}).tokens;
-	const logo = await logoUrl(tx, organizationId, origin);
+	const site = await loadTicketSite(tx, organizationId, deps.webFallbackOrigin);
 	return {
-		name: org!.name,
-		accent: tokens.light.accent,
-		origin,
+		site,
+		name: site.name,
+		accent: site.tokens.light.accent,
+		origin: site.origin,
 		// The email header shows the logo only as PNG or JPEG: mail clients draw no SVG or WebP (S7).
-		logoUrl: logo && /\.(png|jpe?g)$/i.test(logo) ? logo : null,
-		from: `${org!.name} <no-reply@${deps.fromDomain}>`,
-		tokens
+		logoUrl: site.logoUrl && /\.(png|jpe?g)$/i.test(site.logoUrl) ? site.logoUrl : null,
+		from: `${site.name} <no-reply@${deps.fromDomain}>`
 	};
 }
 
 type Brand = Awaited<ReturnType<typeof brandFor>>;
-
-/**
- * Where the published brand logo is served on the organization's own site: an uploaded image of
- * this organization or a path of the site. A logo on another host is never fetched.
- */
-async function logoUrl(tx: Tx, organizationId: string, origin: string): Promise<string | null> {
-	const [block] = await tx
-		.select({ content: s.cmsBlocks.content, publishedAt: s.cmsBlocks.publishedAt })
-		.from(s.cmsBlocks)
-		.where(and(eq(s.cmsBlocks.organizationId, organizationId), eq(s.cmsBlocks.key, 'brand'), eq(s.cmsBlocks.locale, 'es-AR')));
-	const logo = block?.publishedAt ? block.content?.logo : null;
-	if (typeof logo !== 'string') return null;
-	if (imageMediaRefSchema.safeParse(logo).success) {
-		const path = logo.slice('media:'.length);
-		return path.startsWith(`${organizationId}/`) ? `${origin}/media/${path}` : null;
-	}
-	return /^\/(?!\/)[A-Za-z0-9/_.-]{1,200}$/.test(logo) ? `${origin}${logo}` : null;
-}
-
-async function ticketBrand(deps: WorkerDeps, tx: Tx, organizationId: string, brand: Brand): Promise<TicketBrand> {
-	const url = await logoUrl(tx, organizationId, brand.origin);
-	const load = deps.loadImage ?? ((at: string) => fetchTicketImage(at, fetch, deps.mediaOrigin ?? null));
-	const logo = url ? await load(url) : null;
-	const { tokens } = brand;
-	return {
-		name: brand.name,
-		palette: tokens[tokens.defaultMode],
-		fontDisplay: tokens.fontDisplay,
-		fontBody: tokens.fontBody,
-		radius: tokens.radius,
-		logo,
-		site: new URL(brand.origin).host
-	};
-}
-
-function withHost(fallback: string, host: string | null): string {
-	const url = new URL(fallback);
-	if (host?.endsWith('.localhost')) url.hostname = host;
-	return url.origin;
-}
 
 /**
  * Sends one email for an outbox event. Notification rows and attempts are
@@ -299,13 +183,20 @@ async function handleOtp(deps: WorkerDeps, tx: Tx, event: OutboxRow) {
 	const brand = await brandFor(deps, tx, event.organizationId);
 	const minutes = Math.max(1, Math.round((challenge.expiresAt.getTime() - deps.now().getTime()) / 60_000));
 	// Each code goes to its own email: the contact's, or another one its orders used (owner feedback 2026-11-15b S4).
-	await deliver(deps, event, { contactId: contact.id, to: challenge.email ?? contact.email, template: 'lookup.otp', from: brand.from, message: otpEmail(brand, code, minutes) });
+	// A contact without email (odd/tasks/direct-raffle-checkout.md S6) has nowhere to get it.
+	const to = challenge.email ?? contact.email;
+	if (!to) return;
+	await deliver(deps, event, { contactId: contact.id, to, template: 'lookup.otp', from: brand.from, message: otpEmail(brand, code, minutes) });
 }
 
 async function handleOrderPaid(deps: WorkerDeps, tx: Tx, event: OutboxRow) {
 	const { orderId } = event.payload as { orderId: string };
 	const [order] = await tx.select().from(s.orders).where(eq(s.orders.id, orderId));
 	if (!order || order.status !== 'paid') return;
+	// A direct-link order whose Mercado Pago payer gave no email has nowhere to send the purchase: nothing
+	// is sent (odd/tasks/direct-raffle-checkout.md S6).
+	const { buyer } = order;
+	if (!buyer?.email) return;
 	const [alreadySent] = await tx
 		.select()
 		.from(s.notifications)
@@ -336,49 +227,40 @@ async function handleOrderPaid(deps: WorkerDeps, tx: Tx, event: OutboxRow) {
 		});
 		downloads.push({ filename: asset.filename, url: `${brand.origin}/descargas/${token}` });
 	}
-	const entries = await tx
-		.select({
-			number: s.participationEntries.entryNumber,
-			campaign: s.campaigns.title,
-			entryDigits: s.campaigns.entryDigits,
-			drawAt: s.campaigns.drawAt,
-			timezone: s.campaigns.timezone
-		})
-		.from(s.participationEntries)
-		.innerJoin(s.campaigns, eq(s.campaigns.id, s.participationEntries.campaignId))
-		.where(and(eq(s.participationEntries.orderId, orderId), eq(s.participationEntries.status, 'eligible')))
-		.orderBy(asc(s.participationEntries.entryNumber));
-	const groups = new Map<string, { numbers: number[]; entryDigits: number; drawAt: Date | null; timezone: string }>();
-	for (const entry of entries) {
-		const group = groups.get(entry.campaign) ?? { numbers: [], entryDigits: entry.entryDigits, drawAt: entry.drawAt, timezone: entry.timezone };
-		group.numbers.push(entry.number);
-		groups.set(entry.campaign, group);
-	}
-	// One ticket per campaign of the order (S9). Without it the email still lists every coupon.
-	const ticketOf = groups.size ? await ticketMaker(deps, tx, event.organizationId, brand, order) : null;
-	const tickets = new Map<string, Uint8Array | undefined>();
-	for (const [campaign, group] of groups) tickets.set(campaign, await ticketOf?.({ title: campaign, ...group }, group.numbers));
+	const groups = await orderTicketCampaigns(tx, orderId);
+	// One ticket per campaign of the order (S9), with every coupon the buyer holds there up to this purchase
+	// (raffle upgrade S3). Without it the email still lists this purchase's coupons.
+	const ticketOf = groups.length ? await ticketMaker(deps, brand, { reference: order.reference, buyer }) : null;
+	const tickets = new Map<TicketCampaign, Uint8Array | undefined>();
+	for (const group of groups) tickets.set(group, await ticketOf?.(group));
 
 	const message = orderPaidEmail(brand, {
 		reference: order.reference,
-		firstName: order.buyer.firstName,
+		firstName: buyer.firstName,
 		currency: order.currency as CurrencyCode,
 		totalMinor: order.totalMinor,
 		items: items.map((item) => ({ name: item.name, quantity: item.quantity, lineTotalMinor: item.lineTotalMinor })),
 		downloads,
-		entries: [...groups].map(([campaign, group]) => ({ campaign, numbers: group.numbers, entryDigits: group.entryDigits, ticket: tickets.get(campaign) })),
+		entries: groups.map((group) => ({
+			campaign: group.title,
+			numbers: group.numbers,
+			entryDigits: group.entryDigits,
+			ticket: tickets.get(group),
+			held: { count: group.held.numbers.length, orders: group.held.orders }
+		})),
 		deliveryMethod: order.deliveryMethod,
 		downloadHours: DOWNLOAD_HOURS
 	});
-	await deliver(deps, event, { contactId: order.contactId, to: order.buyer.email, template: 'order.paid', from: brand.from, message });
+	await deliver(deps, event, { contactId: order.contactId, to: buyer.email, template: 'order.paid', from: brand.from, message });
 }
 
 /** Renders the tickets of one order; a ticket that fails to render is left out and logged without personal data. */
-async function ticketMaker(deps: WorkerDeps, tx: Tx, organizationId: string, brand: Brand, order: { reference: string; buyer: { firstName: string } }) {
-	const ticketBrandOnce = await ticketBrand(deps, tx, organizationId, brand);
-	return async (campaign: { title: string; entryDigits: number; drawAt: Date | null; timezone: string }, numbers: readonly number[]) => {
+async function ticketMaker(deps: WorkerDeps, brand: Brand, order: { reference: string; buyer: { firstName: string } }) {
+	const load = deps.loadImage ?? ((at: string) => fetchTicketImage(at, fetch, deps.mediaOrigin ?? null));
+	const ticketBrandOnce = await ticketBrand(brand.site, load);
+	return async (campaign: TicketCampaign) => {
 		try {
-			return await renderTicket(ticketView({ brand: ticketBrandOnce, campaign, order, numbers }));
+			return await renderTicket(ticketView({ brand: ticketBrandOnce, campaign, order, numbers: campaign.numbers }));
 		} catch (error) {
 			console.error(`ticket for order ${order.reference} not rendered`, error instanceof Error ? error.message : error);
 			return undefined;
@@ -390,10 +272,13 @@ async function handleOrderRevoked(deps: WorkerDeps, tx: Tx, event: OutboxRow) {
 	const { orderId } = event.payload as { orderId: string };
 	const [order] = await tx.select().from(s.orders).where(eq(s.orders.id, orderId));
 	if (!order || (order.status !== 'refunded' && order.status !== 'charged_back')) return;
+	// Nothing to tell a Mercado Pago payer who gave no email (odd/tasks/direct-raffle-checkout.md S6).
+	const { buyer } = order;
+	if (!buyer?.email) return;
 	const brand = await brandFor(deps, tx, event.organizationId);
 	await deliver(deps, event, {
 		contactId: order.contactId,
-		to: order.buyer.email,
+		to: buyer.email,
 		template: 'order.revoked',
 		from: brand.from,
 		message: orderRevokedEmail(brand, order.reference, order.status)
@@ -415,6 +300,26 @@ export async function expireOrders(deps: WorkerDeps): Promise<number> {
 			}
 			return expired;
 		})
+	);
+	return rows.length;
+}
+
+/**
+ * The IP address and the city of a purchase context are personal data kept for 90 days
+ * (odd/tasks/checkout-insights.md S4, ADR 0028); the page, browser, device, country, province, timing
+ * and return stay with the order.
+ */
+export const CONTEXT_PERSONAL_DATA_DAYS = 90;
+
+/** System job, daily: erases the address and the city of contexts older than the retention. Returns how many it erased. */
+export async function erasePurchaseContextPersonalData(deps: WorkerDeps): Promise<number> {
+	const before = new Date(deps.now().getTime() - CONTEXT_PERSONAL_DATA_DAYS * 86_400_000);
+	const rows = await deps.db.withPlatform((db) =>
+		db
+			.update(s.orderCheckoutContexts)
+			.set({ ipAddress: null, city: null })
+			.where(and(lt(s.orderCheckoutContexts.createdAt, before), or(isNotNull(s.orderCheckoutContexts.ipAddress), isNotNull(s.orderCheckoutContexts.city))))
+			.returning({ orderId: s.orderCheckoutContexts.orderId })
 	);
 	return rows.length;
 }

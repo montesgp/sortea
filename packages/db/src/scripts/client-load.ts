@@ -17,14 +17,17 @@ import { databaseUrl, isLocalDatabase } from './env';
  * at DATABASE_URL, with its users in admin_users and the bucket of the S3
  * variables (clients/README.md in the private repository).
  *
- *   pnpm client:load <client> [--update [--catalog [--overwrite-admin-edits]] [--campaign]] [--host <hostname>]
+ *   pnpm client:load <client> [--update [--catalog [--overwrite-admin-edits]] [--campaign] | --update [--legal-only] [--announce-rules [--with-chances]]] [--host <hostname>]
  *
  * It creates the organization when it is missing. With `--update` it refreshes
  * the name, settings, theme and site blocks of an existing one with the same
  * slug, and with `--catalog` too its products and their files (created or
  * updated by slug, never deleted), and with `--campaign` the pack's campaign as a
  * draft when it has none with that slug; without `--update`, an existing organization is left
- * as it is. It never touches other organizations and never grants an approval.
+ * as it is. `--update --legal-only` publishes only the legal texts and their versions, and
+ * `--update --announce-rules` only adds the pack's bases as a new announced version of its open
+ * campaign, refusing while an order waits for payment under the version in force (README, "Client packs"); with
+ * `--with-chances` that version takes the pack's chances per unit instead of the ones in force. It never touches other organizations and never grants an approval.
  * The pack's local accounts are created only on a local database, and users
  * that already exist keep their password; a deployed environment gets its
  * people from the console.
@@ -75,6 +78,9 @@ try {
 		catalog: args.catalog,
 		overwriteAdminEdits: args.overwriteAdminEdits,
 		campaign: args.campaign,
+		legalOnly: args.legalOnly,
+		announceRules: args.announceRules,
+		withChances: args.withChances,
 		realFilesOnly: !local,
 		productFileOptions: {
 			sleep: (ms) => {
@@ -91,6 +97,14 @@ try {
 		else if (result.createdUsers.length > 0) console.log(`  New local accounts (password ${password}): ${result.createdUsers.join(', ')}`);
 	} else if (result.outcome === 'exists') {
 		console.log(`${pack.name} (${pack.slug}) already exists on ${host}; nothing changed. Pass --update to refresh its content.`);
+	} else if (args.legalOnly || args.announceRules) {
+		console.log(`Updated ${pack.name} (${pack.slug}) on ${host}: ${result.changes.length > 0 ? result.changes.join(', ') : 'nothing to change'}.`);
+		if (args.legalOnly) console.log('  Only the legal texts and their versions; the name, the other settings, the theme, the other blocks, the FAQs, the catalog and the campaigns are as they were.');
+		if (result.rules?.outcome === 'announced') {
+			const chances = args.withChances ? "the pack's chances per unit and the same eligibility" : 'the same chances and eligibility';
+			console.log(`  The bases of ${result.rules.campaign} are now version ${result.rules.version}, with ${chances}, announced in its transparency log.`);
+		}
+		else if (result.rules) console.log(`  The bases of ${result.rules.campaign} are already the pack's (version ${result.rules.version}); nothing to announce.`);
 	} else {
 		console.log(`Updated ${pack.name} (${pack.slug}) on ${host}: ${result.changes.length > 0 ? result.changes.join(', ') : 'nothing to change'}.`);
 		console.log(args.catalog ? '  Products are never deleted; members and hosts are never changed by an update.' : '  The catalog, members and hosts are never changed by an update; pass --catalog for the products.');

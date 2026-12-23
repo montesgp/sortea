@@ -21,7 +21,8 @@ describe('document field per type (S5)', () => {
 
 	it('says how to type each one, with a keyboard that fits', () => {
 		expect(documentField('DNI')).toMatchObject({ label: 'DNI', placeholder: 'Ej.: 30123456', hint: '7 u 8 números, sin puntos.', inputmode: 'numeric' });
-		expect(documentField('CUIT')).toMatchObject({ label: 'CUIT', placeholder: 'Ej.: 20XXXXXXXXX', hint: '11 números, sin guiones: prefijo, DNI y dígito verificador.', inputmode: 'numeric' });
+		// odd/tasks/buyer-identity-dni.md S1: the option reads «CUIT/CUIL»; a person's either is their DNI.
+		expect(documentField('CUIT')).toMatchObject({ label: 'CUIT/CUIL', placeholder: 'Ej.: 20XXXXXXXXX', hint: '11 números, sin guiones: prefijo, DNI y dígito verificador.', inputmode: 'numeric' });
 		expect(documentField('PASSPORT')).toMatchObject({ label: 'Pasaporte', placeholder: 'Ej.: AAA123456', hint: 'Letras y números, sin espacios.', inputmode: 'text', autocapitalize: 'characters' });
 	});
 

@@ -201,7 +201,7 @@
 				{/each}
 			</table>
 		</div>
-		<p class="muted small">Publicamos el nombre, el apellido y la ciudad de cada persona ganadora. Nunca publicamos el documento, el domicilio, el email ni el teléfono.</p>
+		<p class="muted small">Publicamos el nombre y el apellido de cada persona ganadora. Nunca publicamos la ciudad, el documento, el domicilio, el email ni el teléfono.</p>
 	</section>
 {/if}
 

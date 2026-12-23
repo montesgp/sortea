@@ -24,6 +24,11 @@ const schema = z.object({
 	S3_ACCESS_KEY_ID: z.string().min(1),
 	S3_SECRET_ACCESS_KEY: z.string().min(1),
 	S3_FORCE_PATH_STYLE: boolean,
+	/**
+	 * Optional: the bucket origin the site's `/media` redirects to, so the return page's ticket can show an
+	 * uploaded logo (ADR 0023), as in the worker. Unset, a logo is followed only on the site itself.
+	 */
+	MEDIA_PUBLIC_ORIGIN: z.preprocess((value) => (value === '' ? undefined : value), z.url().optional()),
 	SECRETS_KEY_RING: z.string().min(1),
 	LOOKUP_PEPPER: z.string().min(16),
 	PSEUDONYM_PEPPER: z.string().min(16),
@@ -45,10 +50,15 @@ const schema = z.object({
 	 * locally. Names the backups' prefix, and decides whether a demo campaign's rehearsal may be reset
 	 * (`rehearsalResetAllowed`, ADR 0026 §7).
 	 */
-	DEPLOY_ENVIRONMENT: z.preprocess((value) => (typeof value === 'string' && value.trim() === '' ? undefined : value), z.string().trim().optional())
+	DEPLOY_ENVIRONMENT: z.preprocess((value) => (typeof value === 'string' && value.trim() === '' ? undefined : value), z.string().trim().optional()),
+	/**
+	 * The approximate location of a buyer's address in the purchase context, read offline from DB-IP Lite
+	 * City (ADR 0028). On unless set to `false`; off by default under NODE_ENV=test. Unset reads as the default.
+	 */
+	GEOIP_ENABLED: z.preprocess((value) => (value === '' ? undefined : value), z.enum(['true', 'false']).optional())
 });
 
-export type ApiConfig = z.infer<typeof schema>;
+export type ApiConfig = Omit<z.infer<typeof schema>, 'GEOIP_ENABLED'> & { GEOIP_ENABLED: boolean };
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
 	const parsed = schema.safeParse({ ...env, API_PORT: env.API_PORT || env.PORT || undefined });
@@ -56,7 +66,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
 		const fields = parsed.error.issues.map((issue) => issue.path.join('.')).join(', ');
 		throw new Error(`Invalid API configuration: ${fields}. Run \`pnpm setup:env\` for local development.`);
 	}
-	const config = parsed.data;
+	const config = { ...parsed.data, GEOIP_ENABLED: parsed.data.GEOIP_ENABLED ? parsed.data.GEOIP_ENABLED === 'true' : parsed.data.NODE_ENV !== 'test' };
 	if (config.NODE_ENV === 'production') {
 		if (config.COMPLIANCE_DEMO) throw new Error('The compliance demo mode cannot run in production');
 		if (config.PAYMENTS_FAKE_PROVIDER) throw new Error('The payment simulator cannot run in production');

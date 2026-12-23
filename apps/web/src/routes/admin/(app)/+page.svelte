@@ -4,7 +4,7 @@
 	import CampaignBalance from '#lib/components/admin/CampaignBalance.svelte';
 	import CampaignExpenses from '#lib/components/admin/CampaignExpenses.svelte';
 	import { pendingFeesNote } from '#lib/finance.js';
-	import { calendarDay, campaignStatusLabel, dateTime, money, orderStatusLabel } from '#lib/format.js';
+	import { calendarDay, campaignStatusLabel, dateTime, money, orderActivityLabel, orderStatusLabel } from '#lib/format.js';
 	import { connectLive, type LiveStatus } from '#lib/live.js';
 	import type { PageProps } from './$types';
 
@@ -20,6 +20,20 @@
 	const timezone = $derived(data.session.organization.timezone);
 	const k = $derived(overview.kpis);
 	const peak = $derived(Math.max(1, ...overview.daily.map((day) => day.totalMinor)));
+	/** The chart's geometry (viewBox units): a 50-wide slot per day, bars up to 170 tall on a baseline at 190. */
+	const barHeight = (totalMinor: number) => Math.max(2, (totalMinor / peak) * 170);
+	const salesCount = (orders: number) => `${orders} ${orders === 1 ? 'venta' : 'ventas'}`;
+	/** The bar pointed at or focused, whose day, sales and amount the tooltip shows (odd/tasks/buyer-identity-dni.md S4). */
+	let activeDay = $state<number | null>(null);
+	const tip = $derived.by(() => {
+		const day = activeDay === null ? undefined : overview.daily[activeDay];
+		if (!day || activeDay === null) return null;
+		const width = 200;
+		const height = 56;
+		const x = Math.min(700 - width, Math.max(0, activeDay * 50 + 25 - width / 2));
+		const y = Math.max(0, 190 - barHeight(day.totalMinor) - height - 8);
+		return { x, y, width, height, date: calendarDay(day.day), detail: `${salesCount(day.orders)} · ${money(day.totalMinor, currency)}` };
+	});
 
 	// The dashboard is a snapshot. Change notices from the live stream make it re-read
 	// the whole snapshot, and so does coming back to the tab, so a dropped connection
@@ -54,17 +68,23 @@
 		polling: 'Sin conexión en vivo: se actualiza cada 30 segundos'
 	};
 
+	// Three a row: the sales and what was taken back, what they leave and the other costs, then the
+	// projected net with the activity.
 	const cards = $derived([
 		{ label: 'Ventas aprobadas', value: money(k.grossApprovedMinor, currency), note: `${k.paidOrders} órdenes pagadas` },
-		{ label: 'Pagos pendientes', value: String(k.pendingOrders), note: 'Órdenes esperando a Mercado Pago' },
-		{ label: 'Participantes', value: String(k.participants), note: `${k.entries} participaciones vigentes` },
-		{ label: 'Premios comprometidos', value: money(k.prizesCommittedMinor, currency), note: `${money(k.prizesDeliveredMinor, currency)} entregados` },
 		{ label: 'Reintegros', value: money(k.refundedMinor, currency), note: 'Reintegros y contracargos' },
 		{
 			label: 'Comisiones de Mercado Pago',
 			value: money(k.feesMinor, currency),
 			note: pendingFeesNote(k.feesPendingPayments) ?? 'Informadas por Mercado Pago'
 		},
+		{
+			label: 'Ventas netas',
+			value: money(k.netSalesMinor, currency),
+			note: 'Ventas − reintegros − comisiones',
+			negative: k.netSalesMinor < 0
+		},
+		{ label: 'Premios comprometidos', value: money(k.prizesCommittedMinor, currency), note: `${money(k.prizesDeliveredMinor, currency)} entregados` },
 		{ label: 'Gastos', value: money(k.expensesMinor, currency), note: scoped ? 'Cargados a esta campaña' : 'De todas las campañas' },
 		// S5: the same formula as the campaign balance (ADR 0025).
 		{
@@ -72,7 +92,9 @@
 			value: money(k.projectedNetMinor, currency),
 			note: 'Ventas − reintegros − comisiones − premios − gastos',
 			negative: k.projectedNetMinor < 0
-		}
+		},
+		{ label: 'Pagos pendientes', value: String(k.pendingOrders), note: 'Órdenes esperando a Mercado Pago' },
+		{ label: 'Participantes', value: String(k.participants), note: `${k.entries} participaciones vigentes` }
 	]);
 	const scopeStatus = $derived(scoped ? (campaignStatusLabel[scoped.status] ?? { label: scoped.status, tone: 'neutral' }) : null);
 </script>
@@ -110,7 +132,8 @@
 			{/each}
 		</select>
 	</div>
-	<button class="button small secondary">Ver</button>
+	<!-- Full height, so it lines up with the selector box. -->
+	<button class="button secondary">Ver</button>
 </form>
 
 {#if data.scopeError}<p class="notice error" role="alert">{data.scopeError}</p>{/if}
@@ -119,7 +142,7 @@
 	<div class="alerts">
 		{#each overview.alerts as alert (`${alert.kind}:${alert.message}`)}
 			<!-- The coupons running low (S4), one per open campaign, say what remains in the message and carry no count (null). -->
-			<p class="notice error">{#if alert.count !== null}<strong>{alert.count}</strong> {/if}{alert.message}</p>
+			<p class="notice error">{#if alert.count !== null}<strong>{alert.count}</strong>{' '}{/if}{alert.message}</p>
 		{/each}
 	</div>
 {/if}
@@ -154,15 +177,35 @@
 <div class="grid">
 	<section class="panel" aria-labelledby="chart-title">
 		<h2 id="chart-title">Ventas de los últimos 14 días</h2>
-		<svg class="chart" viewBox="0 0 700 220" role="img" aria-label="Ventas diarias de los últimos 14 días">
+		<svg class="chart" viewBox="0 0 700 220" role="group" aria-label="Ventas diarias de los últimos 14 días">
 			{#each overview.daily as day, index (day.day)}
-				{@const height = Math.max(2, (day.totalMinor / peak) * 170)}
-				<g>
-					<title>{calendarDay(day.day)}: {money(day.totalMinor, currency)}, {day.orders} órdenes</title>
-					<rect x={index * 50 + 8} y={190 - height} width="34" height={height} rx="4" class:today={index === overview.daily.length - 1} />
+				{@const height = barHeight(day.totalMinor)}
+				<!-- The whole day's slot answers the pointer, so a short bar is as easy to hit as a tall one. Each
+				     bar is a data point the keyboard can step through, so it takes focus without being a control. -->
+				<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+				<g
+					class="bar"
+					class:active={activeDay === index}
+					tabindex="0"
+					role="img"
+					aria-label="{calendarDay(day.day)}: {salesCount(day.orders)}, {money(day.totalMinor, currency)}"
+					onpointerenter={() => (activeDay = index)}
+					onpointerleave={() => (activeDay = null)}
+					onfocus={() => (activeDay = index)}
+					onblur={() => (activeDay = null)}
+				>
+					<rect class="hit" x={index * 50} y="0" width="50" height="220" />
+					<rect class="fill" x={index * 50 + 8} y={190 - height} width="34" height={height} rx="4" class:today={index === overview.daily.length - 1} />
 					<text x={index * 50 + 25} y="212" text-anchor="middle">{day.day.slice(8)}</text>
 				</g>
 			{/each}
+			{#if tip}
+				<g class="tip" aria-hidden="true">
+					<rect x={tip.x} y={tip.y} width={tip.width} height={tip.height} rx="6" />
+					<text class="date" x={tip.x + tip.width / 2} y={tip.y + 22} text-anchor="middle">{tip.date}</text>
+					<text class="detail" x={tip.x + tip.width / 2} y={tip.y + 44} text-anchor="middle">{tip.detail}</text>
+				</g>
+			{/if}
 		</svg>
 	</section>
 
@@ -172,12 +215,13 @@
 			<p class="muted">Todavía no hay órdenes.</p>
 		{:else}
 			<ul class="recent">
-				{#each overview.recent as order (order.reference)}
+				{#each overview.recent as order (order.id)}
 					{@const status = orderStatusLabel[order.status] ?? { label: order.status, tone: 'neutral' }}
 					<li>
 						<div>
-							<p class="ref">{order.reference}</p>
-							<p class="muted small">{order.buyer}, {dateTime(order.updatedAt, timezone)}</p>
+							<!-- What the time is, by status, and the order itself (odd/tasks/order-buyer-data.md S5, L4). -->
+							<p class="ref"><a href="/admin/pedidos/{order.id}">{order.reference}</a></p>
+							<p class="muted small">{order.buyer} · {orderActivityLabel[order.status] ?? status.label} {dateTime(order.at, timezone)}</p>
 						</div>
 						<span class="chip {status.tone}">{status.label}</span>
 						<span class="money">{money(order.totalMinor, currency)}</span>
@@ -277,7 +321,7 @@
 
 	.cards {
 		display: grid;
-		grid-template-columns: repeat(4, minmax(0, 1fr));
+		grid-template-columns: repeat(3, minmax(0, 1fr));
 		gap: 1rem;
 		margin-bottom: 1rem;
 	}
@@ -299,7 +343,7 @@
 		gap: 0.35rem;
 	}
 
-	/* Four cards a row: a large amount, sign included, stays on one line. */
+	/* Three cards a row: a large amount, sign included, stays on one line. */
 	.value {
 		font: 800 var(--step-2) / 1.05 var(--font-display);
 		font-variant-numeric: tabular-nums;
@@ -317,17 +361,58 @@
 		height: auto;
 	}
 
-	.chart rect {
+	.chart rect.fill {
 		fill: color-mix(in srgb, var(--accent) 45%, var(--surface-2));
 	}
 
-	.chart rect.today {
+	.chart rect.fill.today {
 		fill: var(--accent);
+	}
+
+	.chart rect.hit {
+		fill: transparent;
+	}
+
+	.chart .bar {
+		cursor: default;
+		outline: none;
+	}
+
+	.chart .bar.active rect.hit {
+		fill: color-mix(in srgb, var(--text) 6%, transparent);
+	}
+
+	.chart .bar:focus-visible rect.hit {
+		stroke: var(--accent);
+		stroke-width: 2;
 	}
 
 	.chart text {
 		fill: var(--muted);
 		font-size: 12px;
+	}
+
+	.chart .tip {
+		pointer-events: none;
+	}
+
+	.chart .tip rect {
+		fill: var(--surface);
+		stroke: var(--border);
+	}
+
+	.chart .tip text {
+		fill: var(--text);
+		font-size: 16px;
+	}
+
+	.chart .tip text.date {
+		fill: var(--muted);
+		font-size: 14px;
+	}
+
+	.chart .tip text.detail {
+		font-weight: 600;
 	}
 
 	.recent {

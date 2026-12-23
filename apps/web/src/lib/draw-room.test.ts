@@ -119,7 +119,7 @@ describe('the recorded extracts', () => {
 		const rows = recordedExtractRows(
 			view({
 				quinielaDraw: { round: 1, source: 'Q', drawnAt: '2026-11-30T00:00:00Z', extracts: [9999, 4, ...Array.from({ length: 18 }, (_, index) => 1000 + index)], evidenceUrl: 'https://x.example' },
-				winners: [{ prizeId: 'cash', prizeTitle: '$100.000', position: 2, slot: 1, round: 1, role: 'winner', source: 'quiniela', entryNumber: '0004', maskedName: 'Lu*** Ñ.', identity: { name: 'Lucía Ñáñez', city: 'Molinos', chances: 2 } }]
+				winners: [{ prizeId: 'cash', prizeTitle: '$100.000', position: 2, slot: 1, round: 1, role: 'winner', source: 'quiniela', entryNumber: '0004', maskedName: 'Lu*** Ñ.', identity: { name: 'Lucía Ñáñez', chances: 2 } }]
 			})
 		);
 		expect(rows).toHaveLength(20);
@@ -177,16 +177,16 @@ describe('the winners table', () => {
 		const recorded = view({
 			quinielaDraw: { round: 1, source: 'Q', drawnAt: '2026-11-30T00:00:00Z', extracts: [], evidenceUrl: 'https://x.example' },
 			winners: [
-				{ prizeId: 'cash', prizeTitle: '$100.000', position: 2, slot: 1, round: 1, role: 'winner', source: 'quiniela', entryNumber: '0000', maskedName: 'Ju*** P.', identity: { name: 'Juana Pérez', city: 'Cafayate', chances: 2 } },
-				{ prizeId: 'moto', prizeTitle: 'Moto', position: 1, slot: 1, round: 1, role: 'winner', source: 'app_draw', entryNumber: '0004', maskedName: 'Lu*** Ñ.', identity: { name: 'Lucía Ñáñez', city: 'Molinos', chances: 2 } }
+				{ prizeId: 'cash', prizeTitle: '$100.000', position: 2, slot: 1, round: 1, role: 'winner', source: 'quiniela', entryNumber: '0000', maskedName: 'Ju*** P.', identity: { name: 'Juana Pérez', chances: 2 } },
+				{ prizeId: 'moto', prizeTitle: 'Moto', position: 1, slot: 1, round: 1, role: 'winner', source: 'app_draw', entryNumber: '0004', maskedName: 'Lu*** Ñ.', identity: { name: 'Lucía Ñáñez', chances: 2 } }
 			],
 			appDraw: { tiradas: [], units: [{ prizeId: 'cash', prizeTitle: '$100.000', slot: 2, state: 'vacant' }], candidateCount: 10, reason: null }
 		});
 		const rows = unitRows(recorded);
 		expect(rows.map((row) => [row.label, row.state, row.holder?.name ?? null, row.drawable])).toEqual([
-			['$100.000, unidad 1', 'won', 'Juana Pérez, de Cafayate', false],
+			['$100.000, unidad 1', 'won', 'Juana Pérez', false],
 			['$100.000, unidad 2', 'vacant', null, true],
-			['Moto', 'won', 'Lucía Ñáñez, de Molinos', false],
+			['Moto', 'won', 'Lucía Ñáñez', false],
 			['Kit', 'manual', null, false]
 		]);
 		expect(rows[2]!.holder!.note).toBe('Sorteo en la app');
@@ -197,17 +197,17 @@ describe('the winners table', () => {
 });
 
 describe('broadcast mode', () => {
-	it('never shows a hash in full, and names a winner by name and city, never by contact data', () => {
+	it('never shows a hash in full, and names a winner by name, never by city or contact data', () => {
 		const hash = 'ab12cd34'.repeat(8);
 		expect(onAirHash(hash)).toBe('ab12cd34…ab12cd34');
 		expect(onAirHash(hash)).not.toContain(hash);
 		const [row] = unitRows(
 			view({
 				quinielaDraw: { round: 1, source: 'Q', drawnAt: '2026-11-30T00:00:00Z', extracts: [], evidenceUrl: 'https://x.example' },
-				winners: [{ prizeId: 'cash', prizeTitle: '$100.000', position: 2, slot: 1, round: 1, role: 'winner', source: 'quiniela', entryNumber: '0004', maskedName: 'Lu*** Ñ.', identity: { name: 'Lucía Ñáñez', city: 'Molinos', chances: 2 } }]
+				winners: [{ prizeId: 'cash', prizeTitle: '$100.000', position: 2, slot: 1, round: 1, role: 'winner', source: 'quiniela', entryNumber: '0004', maskedName: 'Lu*** Ñ.', identity: { name: 'Lucía Ñáñez', chances: 2 } }]
 			})
 		);
-		expect(onAirRow(row!)).toEqual({ label: '$100.000, unidad 1', entryNumber: '0004', name: 'Lucía Ñáñez, de Molinos', state: 'Ganador' });
+		expect(onAirRow(row!)).toEqual({ label: '$100.000, unidad 1', entryNumber: '0004', name: 'Lucía Ñáñez', state: 'Ganador' });
 	});
 
 	it('plays a tirada as one winner, no alternates', () => {
@@ -222,13 +222,16 @@ describe('broadcast mode', () => {
 		});
 	});
 
-	it('the winner card names the drawn coupon by name and city once the API holds it, masked until then (S3)', () => {
+	it('the winner card names the drawn coupon by name once the API holds it, never the city, masked until then (S3, S25)', () => {
 		const winners: DrawRoomView['winners'] = [
-			{ prizeId: 'moto', prizeTitle: 'Moto', position: 1, slot: 1, round: 1, role: 'winner', source: 'app_draw', entryNumber: '0007', maskedName: 'Pe*** R.', identity: { name: 'Pedro Ruiz', city: 'Salta', chances: 1 } },
-			{ prizeId: 'cash', prizeTitle: '$100.000', position: 2, slot: 1, round: 1, role: 'winner', source: 'app_draw', entryNumber: '0009', maskedName: 'Ma*** G.', identity: { name: 'Martín Gómez', city: null, chances: 3 } }
+			{ prizeId: 'moto', prizeTitle: 'Moto', position: 1, slot: 1, round: 1, role: 'winner', source: 'app_draw', entryNumber: '0007', maskedName: 'Pe*** R.', identity: { name: 'Pedro Ruiz', chances: 1 } },
+			{ prizeId: 'cash', prizeTitle: '$100.000', position: 2, slot: 1, round: 1, role: 'winner', source: 'app_draw', entryNumber: '0009', maskedName: 'Ma*** G.', identity: { name: 'Martín Gómez', chances: 3 } }
 		];
-		expect(winnerName(winners, { prizeId: 'moto', slot: 1, entryNumber: '0007', maskedName: 'Pe*** R.' })).toBe('Pedro Ruiz, de Salta');
+		expect(winnerName(winners, { prizeId: 'moto', slot: 1, entryNumber: '0007', maskedName: 'Pe*** R.' })).toBe('Pedro Ruiz');
 		expect(winnerName(winners, { prizeId: 'cash', slot: 1, entryNumber: '0009', maskedName: 'Ma*** G.' })).toBe('Martín Gómez');
+		// A city sent by an older API is never put on air.
+		const stale = { name: 'Pedro Ruiz', city: 'Salta', chances: 1 } as DrawRoomView['winners'][number]['identity'];
+		expect(winnerName([{ ...winners[0]!, identity: stale }], { prizeId: 'moto', slot: 1, entryNumber: '0007', maskedName: 'Pe*** R.' })).toBe('Pedro Ruiz');
 		// Just drawn, before the room reloads its winners: the reel's masked name.
 		expect(winnerName(winners, { prizeId: 'cash', slot: 2, entryNumber: '0011', maskedName: 'Lu*** Ñ.' })).toBe('Lu*** Ñ.');
 	});

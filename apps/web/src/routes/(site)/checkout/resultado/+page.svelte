@@ -3,11 +3,13 @@
 	import { onMount } from 'svelte';
 	import { refreshAll } from '$app/navigation';
 	import { clearCheckoutDraft } from '#lib/checkout-draft.js';
+	import AddNudge from '#lib/components/AddNudge.svelte';
 	import ChancesBadge from '#lib/components/ChancesBadge.svelte';
 	import CopySummary from '#lib/components/CopySummary.svelte';
 	import { money, orderStatusLabel } from '#lib/format.js';
 	import { STATUS_POLL } from '#lib/order-status.js';
 	import { orderSummaryText } from '#lib/order-summary.js';
+	import { sectionScrollTop } from '#lib/scroll-to-section.js';
 	import type { PageProps } from './$types';
 
 	// The order was handed to the payment: what was typed for it is not kept any longer.
@@ -41,6 +43,36 @@
 			});
 	});
 
+	// A paid order with chances offers its ticket, the PNG of the purchase email, drawn again by the API from the
+	// receipt this browser holds (odd/tasks/hotfix-2026-12-20.md S3, ADR 0023).
+	const ticketHref = $derived(order ? `/checkout/resultado/ticket?ref=${encodeURIComponent(order.reference)}` : '');
+	let ticketBlock = $state<HTMLElement>();
+	let ticketLink = $state<HTMLAnchorElement>();
+	let ticketBrought = false;
+	// When the page shows the order paid, on arrival or once the pending poll sees the payment, the download
+	// comes into view once, gliding unless motion is reduced, and the hand taps it again.
+	$effect(() => {
+		const block = ticketBlock;
+		const link = ticketLink;
+		if (!block || !link || ticketBrought) return;
+		ticketBrought = true;
+		// Measured once the fonts are in: the heading's display font changes how many lines it takes above.
+		void document.fonts.ready.then(() => {
+			if (!block.isConnected) return;
+			const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+			// Below the sticky header, which takes two rows on a phone: its first line must not hide under it.
+			const header = document.querySelector('header')?.getBoundingClientRect().height ?? 0;
+			const top = sectionScrollTop({
+				sectionTop: block.getBoundingClientRect().top + window.scrollY,
+				scrollMarginTop: Math.max(parseFloat(getComputedStyle(block).scrollMarginTop) || 0, header + 16),
+				revealBottom: link.getBoundingClientRect().bottom + window.scrollY,
+				viewportHeight: window.innerHeight
+			});
+			window.scrollTo({ top, behavior: reduced ? 'instant' : 'smooth' });
+			link.dispatchEvent(new CustomEvent('reveal', { bubbles: true }));
+		});
+	});
+
 	// While the payment is pending, ask the server again for up to two minutes, within the API's
 	// rate limit for this check; a refresh it could not answer stops asking.
 	$effect(() => {
@@ -65,7 +97,7 @@
 		<h1>No pudimos consultar el estado de tu compra ahora</h1>
 		<p class="lead muted">Tu compra <strong class="nowrap">{data.reference}</strong> está guardada en este navegador. Probá de nuevo en unos minutos.</p>
 		<p class="muted">Si ya pagaste, no pagues de nuevo: cuando se confirme te enviamos el comprobante por email.</p>
-		<a class="button" href="/checkout/resultado?ref={data.reference}">Volver a consultar</a>
+		<a class="button" href="/checkout/resultado?ref={encodeURIComponent(data.reference ?? '')}&consulta=1">Volver a consultar</a>
 	{:else if !order}
 		<h1>No encontramos tu compra en este navegador</h1>
 		<p class="muted">Si ya pagaste, revisá tu email o consultá tus compras con tu documento.</p>
@@ -74,9 +106,25 @@
 		{@const status = orderStatusLabel[order.status] ?? { label: order.status, tone: 'neutral' }}
 		<span class="chip {status.tone}">{status.label}</span>
 		{#if order.status === 'paid'}
-			{@const title = '¡Listo! Tu compra está confirmada'}
-			<h1 aria-label={title}><span class="hanging-punctuation" aria-hidden="true">{title[0]}</span>{title.slice(1)}</h1>
-			<p class="lead">Te enviamos el comprobante y los enlaces de descarga a {order.email}.</p>
+			<!-- The opening mark is part of the text and starts where it does, like the cart's "¿" (direct-raffle-checkout S18). -->
+			<h1><span class="mark">¡</span>Listo! Tu compra está confirmada</h1>
+			<!-- Without an email nothing was sent (direct-raffle-checkout S6): the purchase data below is all there is. -->
+			{#if order.email}<p class="lead">Te enviamos el comprobante y los enlaces de descarga a {order.email}.</p>{/if}
+			<!-- Only with chances: the ticket lists them (S3, "Sin recurso solo la compra de chances"). A plain link
+			     that downloads, so it works without JavaScript. -->
+			{#if order.entries.length}
+				<section class="ticket" aria-label="Tu ticket" bind:this={ticketBlock}>
+					<p class="ticket-offer">
+						{#if order.email}<strong>Ya tenés todo en tu email.</strong> También podés guardar tu ticket en el teléfono.{:else}Guardá tu ticket en el teléfono.{/if}
+					</p>
+					<p class="muted small">Tu ticket tiene tus chances, para que las revises el día del sorteo.</p>
+					<span class="nudged">
+						<a class="button primary" href={ticketHref} download="chances-{order.reference}.png" bind:this={ticketLink}>Descargar mi ticket</a>
+						<AddNudge />
+					</span>
+					<img src={ticketHref} alt="Tu ticket con las chances de la compra {order.reference}" loading="lazy" decoding="async" />
+				</section>
+			{/if}
 		{:else if waiting}
 			<h1>Estamos esperando la confirmación de Mercado Pago</h1>
 			<p class="lead muted">Si ya pagaste, suele tardar unos segundos y esta página se actualiza sola: no pagues de nuevo.</p>
@@ -114,7 +162,10 @@
 				<div><dt>Código de acceso</dt><dd class="code">{data.accessCode}</dd></div>
 				<div><dt>Total</dt><dd class="money">{money(order.totalMinor, order.currency)}</dd></div>
 			</dl>
-			<p class="muted small">Guardá el comprobante y el código: con ellos podés ver esta compra desde Consultar sin recibir un email.</p>
+			<!-- A screenshot keeps the numbers and the code at hand; set apart so it is read first (S19). -->
+			<p class="save-hint">
+				<strong>Sacale una captura a esta pantalla.</strong> También podés guardar el comprobante y el código: con ellos ves esta compra desde Consultar sin recibir un email.
+			</p>
 			<ul>
 				{#each order.items as item (item.name)}
 					<li><span>{item.name} × {item.quantity}</span><span class="money">{money(item.lineTotalMinor, order.currency)}</span></li>
@@ -146,8 +197,71 @@
 		text-transform: uppercase;
 	}
 
+	/* In line with the text and raised to cap height like the uppercase letters, as the cart's "¿" (S18).
+	   Inline, not inline-block: the heading's accessible name stays "¡Listo!". */
+	h1 .mark {
+		position: relative;
+		top: -0.19em;
+	}
+
+	/* The screenshot hint stands out from the panel's quieter notes (S19). */
+	.save-hint {
+		margin: 0;
+		padding: 0.7rem 0.9rem;
+		border-left: 3px solid var(--accent);
+		border-radius: 6px;
+		background: color-mix(in srgb, var(--accent) 12%, transparent);
+		font-size: var(--step--1);
+	}
+
+	.save-hint strong {
+		color: var(--text);
+	}
+
 	.lead {
 		font-size: var(--step-1);
+	}
+
+	/* The ticket's block: the offer, the download with the hand, then the image, never wider than the page (S3). */
+	.ticket {
+		width: 100%;
+		display: grid;
+		gap: 0.75rem;
+		justify-items: start;
+		scroll-margin-top: 5rem;
+	}
+
+	.ticket p {
+		margin: 0;
+	}
+
+	.ticket-offer {
+		font-size: var(--step-1);
+	}
+
+	.ticket-offer strong {
+		color: var(--text);
+	}
+
+	/* The hand rests on the link, as on the shop's add button. */
+	.nudged {
+		position: relative;
+		display: grid;
+	}
+
+	/* On a phone, where the hand shows, the text starts clear of it. */
+	@media (max-width: 600px) {
+		.nudged .button {
+			padding-left: 2.9rem;
+		}
+	}
+
+	.ticket img {
+		display: block;
+		width: min(100%, 24rem);
+		height: auto;
+		border-radius: var(--radius-sm);
+		box-shadow: 0 6px 24px rgb(0 0 0 / 0.18);
 	}
 
 	.receipt {

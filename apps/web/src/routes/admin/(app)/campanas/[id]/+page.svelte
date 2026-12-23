@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { MAX_CHANCES_PER_UNIT } from '@sortea/domain';
 	import DateField from '#lib/components/DateField.svelte';
 	import FileInput from '#lib/components/FileInput.svelte';
 	import TextArea from '#lib/components/TextArea.svelte';
@@ -8,6 +9,7 @@
 	import { vacantPrizesLabel } from '#lib/quiniela.js';
 	import { dateTimeFieldValue } from '#lib/date-input.js';
 	import { videoFields } from '#lib/video-form.js';
+	import SuccessNotice from '#lib/components/SuccessNotice.svelte';
 	import type { PageProps } from './$types';
 
 	let { data, form }: PageProps = $props();
@@ -252,6 +254,10 @@
 			<!-- S4: paid purchases, chances and money per video. -->
 			<p class="small"><a href="/admin/campanas/{campaign.id}/links/rendimiento">Rendimiento de los links</a></p>
 		{/if}
+		{#if data.session.platformAdmin}
+			<!-- odd/tasks/checkout-insights.md S6: the platform's conversion report, with this campaign chosen. -->
+			<p class="small"><a href="/admin/plataforma/{data.session.organization.id}/conversion?campaign={campaign.id}">Ver conversión</a></p>
+		{/if}
 	</div>
 	<div class="chips">
 		<span class="chip {status.tone}">{status.label}</span>
@@ -266,7 +272,7 @@
 			Modo demostración local: falta {campaign.gate.missing.map((kind) => missingLabel[kind]).join(' y ')}, pero esta campaña de demostración puede abrirse con {campaign.demoPayments === 'mercadopago_test' ? 'pagos de prueba de Mercado Pago' : 'pagos simulados'}. Las aprobaciones siguen pendientes y el modo no funciona en producción ni con una cuenta productiva de Mercado Pago.
 		</p>
 	{:else if campaign.gate.allowed}
-		<p class="notice ok">Las aprobaciones requeridas están registradas.</p>
+		<SuccessNotice role={null}>Las aprobaciones requeridas están registradas.</SuccessNotice>
 	{:else}
 		<p class="notice">
 			Para abrir participaciones falta {campaign.gate.missing.map((kind) => missingLabel[kind]).join(' y ')}{campaign.gate.rejected.length ? `; hay aprobaciones rechazadas` : ''}. La plataforma no permite abrir la campaña sin ellas.
@@ -581,7 +587,7 @@
 							<td class="num">
 								{#if chancesEditable}
 									<label class="visually-hidden" for="chances-{row.productId}">Chances por unidad: {row.productName}</label>
-									<input id="chances-{row.productId}" name="chances.{row.productId}" type="number" min="0" max="100" step="1" inputmode="numeric" defaultValue={String(row.perUnit)} />
+									<input id="chances-{row.productId}" name="chances.{row.productId}" type="number" min="0" max={MAX_CHANCES_PER_UNIT} step="1" inputmode="numeric" defaultValue={String(row.perUnit)} />
 									{#each row.variantIds as variantId (variantId)}<input type="hidden" name="variant.{row.productId}" value={variantId} />{/each}
 								{:else if row.mixed}
 									Hasta {row.perUnit}

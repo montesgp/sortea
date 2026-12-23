@@ -2,6 +2,7 @@ import type { DatabaseHandle } from '@sortea/db';
 import type { KeyRing } from '@sortea/domain/server';
 import type { ApiConfig } from './config';
 import type { DrandClient } from './lib/drand';
+import type { GeoLocator } from './lib/geo-ip';
 import type { PaymentProvider } from './payments/provider';
 import type { PaymentSimulator } from './payments/simulator';
 
@@ -37,6 +38,7 @@ export interface AppDeps {
 		| 'REQUIRE_ADMIN_MFA'
 		| 'COMPLIANCE_DEMO'
 		| 'DEPLOY_ENVIRONMENT'
+		| 'MEDIA_PUBLIC_ORIGIN'
 	>;
 	readonly db: DatabaseHandle;
 	readonly keyRing: KeyRing;
@@ -48,6 +50,8 @@ export interface AppDeps {
 	readonly now: () => Date;
 	/** The drand quicknet beacon the in-app tiradas of `app` prizes read their round from (ADR 0026). */
 	readonly drand: DrandClient;
+	/** Approximate location of a buyer's address for the purchase context, read offline (ADR 0028); tests pass a fake. */
+	readonly geo: GeoLocator;
 	/** Waits before a replaced or removed product file is deleted from storage, and for a drand round; tests pass one that does not. */
 	readonly sleep?: (ms: number) => Promise<void>;
 }

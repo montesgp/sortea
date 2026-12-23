@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { and, asc, eq, schema as s } from '@sortea/db';
+import { and, asc, eq, inArray, schema as s } from '@sortea/db';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { adminHeaders, createTenant, createTestContext, headers, openCampaign, orderByReference, placeOrder, type TenantFixture, type TestContext } from './helpers';
 
@@ -18,6 +18,7 @@ interface LinkView {
 	channel: string;
 	note: string | null;
 	code: string;
+	destination: string;
 	url: string;
 	createdAt: string;
 	archivedAt: string | null;
@@ -140,7 +141,9 @@ describe('tracking links in the back office (S1)', () => {
 	});
 
 	it('refuses invalid data, campaigns of other organizations and closed campaigns, storing nothing', async () => {
-		const before = await ctx.db.withPlatform((db) => db.select().from(s.trackingLinks));
+		// Only this test's organizations: other files create links in parallel (odd/tasks/direct-raffle-checkout.md L20).
+		const ours = () => ctx.db.withPlatform((db) => db.select().from(s.trackingLinks).where(inArray(s.trackingLinks.organizationId, [tenant.id, other.id])).orderBy(asc(s.trackingLinks.id)));
+		const before = await ours();
 		const invalid = await createLink(tenant, { name: 'R', channel: 'myspace' });
 		expect(invalid.statusCode).toBe(400);
 		const foreign = await createLink(tenant, { name: 'Ajena', channel: 'instagram' }, other.campaignId);
@@ -151,13 +154,77 @@ describe('tracking links in the back office (S1)', () => {
 			headers: await adminHeaders(ctx, tenant)
 		});
 		expect(foreignArchive.statusCode).toBe(404);
-		expect(await ctx.db.withPlatform((db) => db.select().from(s.trackingLinks))).toEqual(before);
+		expect(await ours()).toEqual(before);
 
 		await closedCampaignLink();
 		const [closed] = await ctx.db.withTenant(tenant.id, (tx) => tx.select({ id: s.campaigns.id }).from(s.campaigns).where(eq(s.campaigns.status, 'closed')));
 		const refused = await createLink(tenant, { name: 'Tarde', channel: 'instagram' }, closed!.id);
 		expect(refused.statusCode, refused.body).toBe(409);
 		expect(refused.json().error).toMatchObject({ code: 'campaign_closed', message: 'La campaña ya cerró: un link nuevo no sumaría compras' });
+	});
+});
+
+// odd/tasks/sorteo-route.md S3: each link chooses where it lands; the copied address follows it.
+describe('where a link lands (sorteo-route S3)', () => {
+	const updateLink = async (linkId: string, payload: unknown, userId = tenant.ownerId, campaignId = tenant.campaignId) =>
+		ctx.app.inject({ method: 'PATCH', url: `/admin/campaigns/${campaignId}/tracking-links/${linkId}`, headers: await adminHeaders(ctx, tenant, userId), payload: payload as Record<string, unknown> });
+	const stored = (id: string) => ctx.db.withTenant(tenant.id, async (tx) => (await tx.select().from(s.trackingLinks).where(eq(s.trackingLinks.id, id)))[0]!);
+
+	it('lands on the home page unless another destination is chosen, with the address of each one', async () => {
+		const home = await newLink(tenant, 'Destino inicio');
+		expect(home).toMatchObject({ destination: 'home', url: `https://${tenant.host}/?src=${home.code}` });
+		for (const [destination, path] of [
+			['home', '/'],
+			['links', '/enlaces'],
+			['raffle', '/sorteo']
+		] as const) {
+			const response = await createLink(tenant, { name: `Destino ${destination}`, channel: 'tiktok', destination });
+			expect(response.statusCode, response.body).toBe(201);
+			const link = response.json().link as LinkView;
+			expect(link).toMatchObject({ destination, url: `https://${tenant.host}${path}?src=${link.code}` });
+			expect((await stored(link.id)).destination).toBe(destination);
+		}
+		const list = await ctx.app.inject({ method: 'GET', url: `/admin/campaigns/${tenant.campaignId}/tracking-links`, headers: await adminHeaders(ctx, tenant) });
+		const listed = (list.json() as { links: LinkView[] }).links.find((link) => link.name === 'Destino raffle');
+		expect(listed).toMatchObject({ destination: 'raffle', url: `https://${tenant.host}/sorteo?src=${listed!.code}` });
+	});
+
+	it('refuses an unknown destination, storing nothing', async () => {
+		const ours = () => ctx.db.withTenant(tenant.id, (tx) => tx.select().from(s.trackingLinks).orderBy(asc(s.trackingLinks.id)));
+		const before = await ours();
+		const refused = await createLink(tenant, { name: 'Destino raro', channel: 'instagram', destination: 'tienda' });
+		expect(refused.statusCode, refused.body).toBe(400);
+		expect(await ours()).toEqual(before);
+	});
+
+	it('changes where a link lands, keeping its code, and audits it without personal data', async () => {
+		const link = await newLink(tenant, 'Para mover');
+		const response = await updateLink(link.id, { destination: 'raffle' });
+		expect(response.statusCode, response.body).toBe(200);
+		expect(response.json().link).toMatchObject({ id: link.id, code: link.code, name: 'Para mover', destination: 'raffle', url: `https://${tenant.host}/sorteo?src=${link.code}` });
+		expect(await stored(link.id)).toMatchObject({ code: link.code, name: 'Para mover', channel: 'instagram', destination: 'raffle', archivedAt: null });
+		const events = await ctx.db.withTenant(tenant.id, (tx) =>
+			tx.select().from(s.auditEvents).where(and(eq(s.auditEvents.action, 'tracking_link.updated'), eq(s.auditEvents.targetId, link.id)))
+		);
+		expect(events).toHaveLength(1);
+		expect(events[0]!.metadata).toEqual({ campaignId: tenant.campaignId, code: link.code, destination: 'raffle' });
+	});
+
+	it('refuses an invalid destination, another campaign, an archived link and the operator, changing nothing', async () => {
+		const link = await newLink(tenant, 'Sin mover');
+		for (const payload of [{ destination: 'tienda' }, {}, { destination: null }]) {
+			expect((await updateLink(link.id, payload)).statusCode).toBe(400);
+		}
+		expect((await updateLink(randomUUID(), { destination: 'links' })).statusCode).toBe(404);
+		expect((await updateLink(link.id, { destination: 'links' }, tenant.ownerId, other.campaignId)).statusCode).toBe(404);
+		expect((await updateLink(link.id, { destination: 'links' }, tenant.operatorId)).statusCode).toBe(403);
+		expect((await stored(link.id)).destination).toBe('home');
+
+		await ctx.app.inject({ method: 'POST', url: `/admin/campaigns/${tenant.campaignId}/tracking-links/${link.id}/archive`, headers: await adminHeaders(ctx, tenant) });
+		const archived = await updateLink(link.id, { destination: 'links' });
+		expect(archived.statusCode, archived.body).toBe(409);
+		expect(archived.json().error).toMatchObject({ code: 'link_archived', message: 'El link está archivado: ya no suma visitas nuevas' });
+		expect((await stored(link.id)).destination).toBe('home');
 	});
 });
 

@@ -64,6 +64,19 @@ describe('paid order email', () => {
 		expect(email.html).not.toContain('<img');
 	});
 
+	// odd/tasks/raffle-upgrade-2026-12-23.md S3: a buyer who bought before gets this purchase's coupons and one line with
+	// everything held in the campaign up to it; a first purchase's email stays as it was.
+	it('adds one line with the accumulated chances when the buyer bought before, and none on a first purchase', () => {
+		const again = orderPaidEmail(brand, { ...order, entries: [{ ...order.entries[0]!, held: { count: 1160, orders: 3 } }] });
+		expect(again.html).toContain('<strong>N.º 0007</strong>, <strong>N.º 0008</strong>');
+		expect(again.html).toContain('En total tenés 1.160 chances para Moto 0 km en 3 compras.');
+		expect(again.text).toContain('Tus chances para Moto 0 km (2): N.º 0007, N.º 0008\nEn total tenés 1.160 chances para Moto 0 km en 3 compras.');
+
+		const first = orderPaidEmail(brand, { ...order, entries: [{ ...order.entries[0]!, held: { count: 2, orders: 1 } }] });
+		expect(first).toEqual(orderPaidEmail(brand, order));
+		expect(first.text).not.toContain('En total');
+	});
+
 	// Owner feedback 2026-11-15 S6: one ticket shows once; it was sent inline and again as a download (S9),
 	// so mail viewers showed the same picture twice. The inline image is the one to save.
 	it('sends each ticket once, as the image shown above the list, and keeps the list as the fallback', () => {

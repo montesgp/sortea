@@ -11,25 +11,28 @@ const base: CouponLookup = {
 };
 const lookup = (overrides: Partial<CouponLookup>): CouponLookup => ({ ...base, ...overrides });
 const award = { prize: 'Moto', position: 1, slot: 1, round: 1, role: 'winner' as const, rank: 1, status: 'pending_verification' };
-const ana = { visibility: 'shown' as const, name: 'Ana Sorteada', city: 'Zapala', chances: 3 };
+const ana = { visibility: 'shown' as const, name: 'Ana Sorteada', chances: 3 };
 
 describe('lookupView (S7)', () => {
-	it('shows a winner with full name, city and chances (S3)', () => {
+	it('shows a winner with full name and chances, never the city (S3, S25)', () => {
 		expect(lookupView(lookup({ awards: [award], identity: ana }))).toEqual({
 			kind: 'winner',
 			tone: 'win',
 			coupon: 'N.º 0042',
 			headline: 'Cupón ganador',
 			prize: 'Moto',
-			identity: { name: 'Ana Sorteada', place: 'de Zapala', chances: '3 chances obtenidas' },
+			identity: { name: 'Ana Sorteada', chances: '3 chances obtenidas' },
 			note: null
 		});
+		// A city or province sent by an older API is never shown on the stream (S25).
+		const stale = { ...ana, city: 'Zapala', province: 'Neuquén' } as CouponLookup['identity'];
+		expect(JSON.stringify(lookupView(lookup({ awards: [award], identity: stale })))).not.toMatch(/Zapala|Neuquén/);
 	});
 
 	it('names an alternate by rank, a later round and a decision already taken', () => {
-		const view = lookupView(lookup({ awards: [{ ...award, role: 'alternate', rank: 2, round: 2, status: 'declined' }], identity: { ...ana, city: null, chances: 1 } }));
+		const view = lookupView(lookup({ awards: [{ ...award, role: 'alternate', rank: 2, round: 2, status: 'declined' }], identity: { ...ana, chances: 1 } }));
 		expect(view).toMatchObject({ kind: 'alternate', tone: 'win', headline: 'Suplente 2', prize: 'Moto, ronda 2', note: 'Rechazó o no reclamó' });
-		expect(view.identity).toEqual({ name: 'Ana Sorteada', place: null, chances: '1 chance obtenida' });
+		expect(view.identity).toEqual({ name: 'Ana Sorteada', chances: '1 chance obtenida' });
 	});
 
 	it('says a sold coupon without a prize plays the draw once the manifest is published', () => {

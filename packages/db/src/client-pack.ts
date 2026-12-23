@@ -2,7 +2,9 @@ import { randomBytes } from 'node:crypto';
 import {
 	awardOrders,
 	checkLegalVersion,
+	decideRuleChange,
 	hasProductFileExtension,
+	MAX_CHANCES_PER_UNIT,
 	isLegalBlockKey,
 	legalVersionSetting,
 	mapsLink,
@@ -16,15 +18,17 @@ import {
 	storedWhatsApp,
 	themeOverridesSchema,
 	type AwardOrder,
+	type CampaignStatus,
 	type CmsBlockKey,
 	type PrizeGalleryItem,
 	type ProductFileContentType,
 	type ThemeOverrides
 } from '@sortea/domain';
 import { maskSecret, sealSecret, sha256Hex, type KeyRing } from '@sortea/domain/server';
-import { and, asc, eq, inArray, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, inArray, sql } from 'drizzle-orm';
 import { createCampaign } from './campaigns';
 import type { DatabaseHandle, Tx } from './client';
+import { publishOpsEvent } from './ops-events';
 import { productFilePath, replaceProductFile, safeFilename, syncProductFiles, type ProductFileOptions, type ProductFilesResult, type ProductFileStorage } from './product-file';
 import * as s from './schema';
 import type { OrganizationSettings } from './schema';
@@ -42,6 +46,8 @@ import { buildSamplePdf } from './scripts/sample-pdf';
  * like the site editor publishes them; the site FAQs replaced by the pack's list). With `catalog` too, its products are created or
  * updated by slug, never deleted. The campaign, members and hosts of an
  * existing organization are never changed (except that `campaign` adds missing prize galleries), no other organization is touched,
+ * `legalOnly` narrows an update to the legal texts and their versions, `announceRules` adds the pack's bases as a new
+ * announced version of its open campaign (announceRules below),
  * and approvals are always created `pending`: a pack cannot carry one
  * (AGENTS.md, ADR 0015).
  *
@@ -126,8 +132,10 @@ export interface CampaignSeed {
 	drawAt: string;
 	isDemo: boolean;
 	seo: { title: string; description: string };
-	/** Saved as version 1 of the rules, in draft. */
+	/** Saved as version 1 of the rules, in draft; `--announce-rules` adds it as a new version of the open campaign. */
 	rulesMarkdown: string;
+	/** The public announcement of a new version of `rulesMarkdown` (`--announce-rules`), shown in the transparency log. */
+	rulesAnnouncement?: string;
 	eligibility: { minAge: number; residency: string; excluded: string[] };
 	/** Chances per unit of each product, the same for all its variants. */
 	chancesPerUnit: Record<string, number>;
@@ -207,6 +215,23 @@ export interface ClientPackOptions {
 	 * are added to its prizes with the same title that have none.
 	 */
 	campaign?: boolean;
+	/**
+	 * With `update`, publish only the `legal.terms` and `legal.privacy` blocks and set only the legal versions of the
+	 * settings to theirs; the name, the other settings, the theme, the other blocks and the FAQs keep what the admin
+	 * left (odd/tasks/direct-raffle-checkout.md S26).
+	 */
+	legalOnly?: boolean;
+	/**
+	 * With `update`, add the pack campaign's `rulesMarkdown` as a new announced version of that campaign while it is
+	 * open (announceRules). Without `legalOnly`, nothing else of the organization is refreshed.
+	 */
+	announceRules?: boolean;
+	/**
+	 * With `announceRules`, the new version takes the pack campaign's `chancesPerUnit` too, on every variant of each
+	 * product by slug, keeping the version in force's cap per identity (odd/tasks/raffle-upgrade-2026-12-23.md S2).
+	 * Without it the chances in force are copied as they are.
+	 */
+	withChances?: boolean;
 	/** A deployed database: every digital product gets its declared real file, never the sample PDF. */
 	realFilesOnly?: boolean;
 	/** For the files a `catalog` update replaces; tests pass a `sleep` that does not wait. */
@@ -235,6 +260,8 @@ export interface ClientPackResult {
 	changes: string[];
 	/** The declared files placed by this load, when there are any. */
 	files?: PlacedFile[];
+	/** What `announceRules` did: the version it added, or the version in force when the pack's text is already it. */
+	rules?: { campaign: string; outcome: 'announced' | 'unchanged'; version: number };
 }
 
 export class ClientPackRefusedError extends Error {}
@@ -314,7 +341,8 @@ export function validateClientPack(pack: ClientPack): string[] {
 		if (!slugPattern.test(pack.campaign.slug)) problems.push('campaign.slug: use lowercase letters, digits and dashes');
 		for (const [slug, perUnit] of Object.entries(pack.campaign.chancesPerUnit)) {
 			if (!slugs.has(slug)) problems.push(`campaign.chancesPerUnit: no product ${slug}`);
-			else if (!Number.isInteger(perUnit) || perUnit < 1) problems.push(`campaign.chancesPerUnit: ${slug} must be a whole number of at least 1`);
+			else if (!Number.isInteger(perUnit) || perUnit < 1 || perUnit > MAX_CHANCES_PER_UNIT)
+				problems.push(`campaign.chancesPerUnit: ${slug} must be a whole number from 1 to ${MAX_CHANCES_PER_UNIT}`);
 		}
 		for (const field of ['opensAt', 'closesAt', 'drawAt'] as const) {
 			if (Number.isNaN(Date.parse(pack.campaign[field]))) problems.push(`campaign.${field}: not a date`);
@@ -327,6 +355,7 @@ export function validateClientPack(pack: ClientPack): string[] {
 			if (!gallery.success) problems.push(`campaign.prizes[${index}].gallery: ${issues(gallery.error)}`);
 		}
 		if (pack.campaign.awardOrder !== undefined && !awardOrders.includes(pack.campaign.awardOrder)) problems.push(`campaign.awardOrder: use ${awardOrders.join(' or ')}`);
+		if (pack.campaign.rulesAnnouncement !== undefined && !pack.campaign.rulesAnnouncement.trim()) problems.push('campaign.rulesAnnouncement: write the announcement or leave it out');
 	}
 	return problems;
 }
@@ -334,6 +363,10 @@ export function validateClientPack(pack: ClientPack): string[] {
 export async function loadClientPack(handle: DatabaseHandle, pack: ClientPack, services: ClientPackServices, options: ClientPackOptions = {}): Promise<ClientPackResult> {
 	const problems = validateClientPack(pack);
 	if (problems.length > 0) throw new ClientPackRefusedError(`Invalid client pack ${pack.slug}:\n  ${problems.join('\n  ')}`);
+	if ((options.legalOnly || options.announceRules) && (options.catalog || options.campaign)) {
+		throw new ClientPackRefusedError('Legal-only and announce-rules loads change only the legal texts and the bases; load the catalog or the campaign on its own.');
+	}
+	if (options.withChances && !options.announceRules) throw new ClientPackRefusedError('--with-chances publishes the chances with new bases; pass it with --announce-rules.');
 	if (options.update && options.catalog && everyDeclaredFile(pack).length > 0 && !services.productFileStorage) {
 		throw new Error('A catalog update of a pack with files needs services.productFileStorage');
 	}
@@ -355,7 +388,13 @@ export async function loadClientPack(handle: DatabaseHandle, pack: ClientPack, s
 				const hosts = ordered.map((domain) => domain.hostname);
 				const base = { organizationId: existing.id, primaryHost: ordered.find((domain) => domain.isPrimary)?.hostname ?? null, hosts, createdUsers: [] };
 				if (!options.update) return { outcome: 'exists', ...base, changes: [] };
-				return { outcome: 'updated', ...base, changes: await updateContent(tx, existing.id, pack, now(), files) };
+				if (!options.legalOnly && !options.announceRules) return { outcome: 'updated', ...base, changes: await updateContent(tx, existing.id, pack, now(), files) };
+				// Both in one transaction: a refused announcement publishes no legal text either.
+				const changes = options.legalOnly ? await updateContent(tx, existing.id, pack, now(), files, 'legal') : [];
+				if (!options.announceRules) return { outcome: 'updated', ...base, changes };
+				const rules = await announceRules(tx, existing.id, pack, now(), options.withChances === true);
+				if (rules.outcome === 'announced') changes.push(`bases ${rules.campaign} version ${rules.version}`);
+				return { outcome: 'updated', ...base, changes, rules };
 			}
 			return createOrganization(tx, pack, services, now(), files);
 		})
@@ -765,16 +804,17 @@ async function connectPaymentSimulator(tx: Tx, organizationId: string, simulator
  * Refreshes what the pack says about an existing organization, publishing
  * each changed block the way the site editor does (apps/api/src/modules/cms.ts):
  * a new version, its revision, and for legal texts a new version that buyers
- * have not accepted yet. Unsaved editor drafts are kept.
+ * have not accepted yet. Unsaved editor drafts are kept. The `legal` scope
+ * publishes only the legal blocks and sets only the legal versions of the settings.
  */
-async function updateContent(tx: Tx, organizationId: string, pack: ClientPack, now: Date, files: FileContext): Promise<string[]> {
+async function updateContent(tx: Tx, organizationId: string, pack: ClientPack, now: Date, files: FileContext, scope: 'all' | 'legal' = 'all'): Promise<string[]> {
 	const changes: string[] = [];
 	const [org] = await tx.select().from(s.organizations).where(eq(s.organizations.id, organizationId)).for('update');
 	const legal = { ...org!.settings.legal };
 
 	const blocks = await tx.select().from(s.cmsBlocks).where(and(eq(s.cmsBlocks.organizationId, organizationId), eq(s.cmsBlocks.locale, 'es-AR')));
 	const publish: { key: CmsBlockKey; content: Record<string, unknown>; current: (typeof blocks)[number] | undefined }[] = [];
-	for (const block of pack.blocks) {
+	for (const block of scope === 'legal' ? pack.blocks.filter((entry) => isLegalBlockKey(entry.key)) : pack.blocks) {
 		const content = parsedBlock(block);
 		const current = blocks.find((row) => row.key === block.key);
 		const published = current?.publishedAt && current.content ? parseCmsBlock(block.key, current.content) : null;
@@ -809,25 +849,33 @@ async function updateContent(tx: Tx, organizationId: string, pack: ClientPack, n
 		publish.push({ key: block.key, content, current });
 	}
 
-	if (org!.name !== pack.name) {
-		changes.push('name');
-	}
-	// The legal versions in force are those of the published texts, never ahead of them.
-	const settings: OrganizationSettings = { ...pack.settings, legal: { ...pack.settings.legal, termsVersion: legal.termsVersion, privacyVersion: legal.privacyVersion } };
-	if (stableJson(settings) !== stableJson(org!.settings)) changes.push('settings');
-	if (changes.length > 0) {
-		await tx.update(s.organizations).set({ name: pack.name, settings, updatedAt: now }).where(eq(s.organizations.id, organizationId));
-	}
+	if (scope === 'legal') {
+		const settings: OrganizationSettings = { ...org!.settings, legal: { ...org!.settings.legal, termsVersion: legal.termsVersion, privacyVersion: legal.privacyVersion } };
+		if (stableJson(settings) !== stableJson(org!.settings)) {
+			await tx.update(s.organizations).set({ settings, updatedAt: now }).where(eq(s.organizations.id, organizationId));
+			changes.push('settings legal');
+		}
+	} else {
+		if (org!.name !== pack.name) {
+			changes.push('name');
+		}
+		// The legal versions in force are those of the published texts, never ahead of them.
+		const settings: OrganizationSettings = { ...pack.settings, legal: { ...pack.settings.legal, termsVersion: legal.termsVersion, privacyVersion: legal.privacyVersion } };
+		if (stableJson(settings) !== stableJson(org!.settings)) changes.push('settings');
+		if (changes.length > 0) {
+			await tx.update(s.organizations).set({ name: pack.name, settings, updatedAt: now }).where(eq(s.organizations.id, organizationId));
+		}
 
-	// Same as the platform console's theme change (apps/api/src/modules/platform.ts).
-	const [theme] = await tx
-		.select()
-		.from(s.organizationThemes)
-		.where(and(eq(s.organizationThemes.organizationId, organizationId), eq(s.organizationThemes.isActive, true), sql`${s.organizationThemes.campaignId} is null`));
-	if (!theme || stableJson(theme.tokens) !== stableJson(pack.theme)) {
-		await tx.update(s.organizationThemes).set({ isActive: false }).where(and(eq(s.organizationThemes.organizationId, organizationId), sql`${s.organizationThemes.campaignId} is null`));
-		await tx.insert(s.organizationThemes).values({ organizationId, tokens: pack.theme, version: (theme?.version ?? 0) + 1 });
-		changes.push('theme');
+		// Same as the platform console's theme change (apps/api/src/modules/platform.ts).
+		const [theme] = await tx
+			.select()
+			.from(s.organizationThemes)
+			.where(and(eq(s.organizationThemes.organizationId, organizationId), eq(s.organizationThemes.isActive, true), sql`${s.organizationThemes.campaignId} is null`));
+		if (!theme || stableJson(theme.tokens) !== stableJson(pack.theme)) {
+			await tx.update(s.organizationThemes).set({ isActive: false }).where(and(eq(s.organizationThemes.organizationId, organizationId), sql`${s.organizationThemes.campaignId} is null`));
+			await tx.insert(s.organizationThemes).values({ organizationId, tokens: pack.theme, version: (theme?.version ?? 0) + 1 });
+			changes.push('theme');
+		}
 	}
 
 	for (const { key, content, current } of publish) {
@@ -845,7 +893,7 @@ async function updateContent(tx: Tx, organizationId: string, pack: ClientPack, n
 		await tx.insert(s.cmsBlockRevisions).values({ organizationId, blockId, key, locale: 'es-AR', version, content, publishedAt: now });
 		changes.push(`block ${key}`);
 	}
-	if (pack.siteFaqs && (await replaceSiteFaqs(tx, organizationId, pack.siteFaqs))) changes.push('site faqs');
+	if (scope === 'all' && pack.siteFaqs && (await replaceSiteFaqs(tx, organizationId, pack.siteFaqs))) changes.push('site faqs');
 	if (files.options.catalog) changes.push(...(await updateCatalog(tx, organizationId, now, files)));
 	if (files.options.campaign && pack.campaign) changes.push(...(await addCampaign(tx, organizationId, pack.campaign)));
 
@@ -860,6 +908,117 @@ async function updateContent(tx: Tx, organizationId: string, pack: ClientPack, n
 		});
 	}
 	return changes;
+}
+
+/**
+ * The pack campaign's bases as a new version of that campaign while it is open (`--announce-rules`), the same
+ * change as `PUT /admin/campaigns/:id/rules` with an announcement: the new version is locked with the chances and
+ * eligibility of the version in force (only the text changes; with `withChances` the chances are the pack's,
+ * `packChances`), that one is superseded, and the announcement is
+ * published as a `rules_updated` transparency event. The operator running the command approves it: there is no
+ * admin user behind it, so `approved_by` and `recorded_by` stay empty and the audit names the system actor.
+ *
+ * An order pays under the version it was placed with, and a superseded version allocates no chances
+ * (`allocateEntries` in apps/api/src/payments/confirm.ts), so it refuses while an order waits for payment under the
+ * version in force (direct-raffle-checkout L21). The campaign row lock, which checkout takes to reserve chances,
+ * holds back orders that reserve chances while it runs.
+ */
+async function announceRules(tx: Tx, organizationId: string, pack: ClientPack, now: Date, withChances: boolean): Promise<NonNullable<ClientPackResult['rules']>> {
+	const seed = pack.campaign;
+	if (!seed) throw new ClientPackRefusedError('The pack has no campaign; --announce-rules adds a version of its bases.');
+	const announcement = seed.rulesAnnouncement?.trim();
+	if (!announcement) throw new ClientPackRefusedError('campaign.rulesAnnouncement: the pack needs the public announcement of its new bases.');
+	const [campaign] = await tx
+		.select({ id: s.campaigns.id, status: s.campaigns.status })
+		.from(s.campaigns)
+		.where(and(eq(s.campaigns.organizationId, organizationId), eq(s.campaigns.slug, seed.slug)))
+		.for('update');
+	if (!campaign) throw new ClientPackRefusedError(`campaign ${seed.slug} is not in this organization; add it with --update --campaign first.`);
+	const status: CampaignStatus = campaign.status;
+	// The operator who runs the command is the approval decideRuleChange asks for.
+	const decision = decideRuleChange(status, { approvedBy: 'client:load', announcement });
+	if (!decision.allowed) throw new ClientPackRefusedError(`campaign ${seed.slug} is ${status}: its bases no longer change.`);
+	if (decision.mode !== 'new_version') throw new ClientPackRefusedError(`campaign ${seed.slug} is ${status}, not open: before it opens, its bases are edited in the admin.`);
+
+	const versions = await tx.select().from(s.campaignRuleVersions).where(eq(s.campaignRuleVersions.campaignId, campaign.id));
+	const inForce = versions.find((row) => row.status === 'locked');
+	if (!inForce) throw new ClientPackRefusedError(`campaign ${seed.slug} has no bases in force to replace.`);
+	// The pack's chances replace those of its products; a variant the pack does not list keeps the chances in force.
+	const entryRule = withChances
+		? { ...inForce.entryRule, entriesPerUnit: { ...inForce.entryRule.entriesPerUnit, ...(await packChances(tx, organizationId, seed)) } }
+		: inForce.entryRule;
+	if (inForce.bodyMarkdown === seed.rulesMarkdown && stableJson(entryRule) === stableJson(inForce.entryRule)) return { campaign: seed.slug, outcome: 'unchanged', version: inForce.version };
+
+	const waiting = await tx
+		.select({ expiresAt: s.orders.expiresAt })
+		.from(s.orders)
+		// A rejected payment can be retried until the order expires (applyPaymentToOrder), so it still waits too.
+		.where(and(eq(s.orders.campaignId, campaign.id), eq(s.orders.ruleVersionId, inForce.id), inArray(s.orders.status, ['pending_payment', 'payment_failed']), gt(s.orders.expiresAt, now)))
+		.orderBy(desc(s.orders.expiresAt));
+	if (waiting.length > 0) {
+		const until = waiting[0]!.expiresAt.toISOString();
+		const orders =
+			waiting.length === 1
+				? `1 order is waiting for payment under bases version ${inForce.version}, until ${until}`
+				: `${waiting.length} orders are waiting for payment under bases version ${inForce.version}, the last one until ${until}`;
+		throw new ClientPackRefusedError(`campaign ${seed.slug}: ${orders}; run it again after that, so nobody paying now loses their chances. Nothing changed.`);
+	}
+
+	const version = Math.max(...versions.map((row) => row.version)) + 1;
+	await tx.update(s.campaignRuleVersions).set({ status: 'superseded' }).where(eq(s.campaignRuleVersions.id, inForce.id));
+	await tx.insert(s.campaignRuleVersions).values({
+		organizationId,
+		campaignId: campaign.id,
+		version,
+		status: 'locked',
+		bodyMarkdown: seed.rulesMarkdown,
+		eligibility: inForce.eligibility,
+		entryRule,
+		contentHash: sha256Hex(seed.rulesMarkdown),
+		lockedAt: now,
+		approvedBy: null,
+		announcement
+	});
+	await tx.insert(s.drawEvents).values({ organizationId, campaignId: campaign.id, kind: 'rules_updated', title: `Nueva versión ${version} de las bases`, detail: announcement, occurredAt: now, recordedBy: null });
+	await tx.insert(s.auditEvents).values({
+		organizationId,
+		actorType: 'system',
+		action: 'campaign.rules_new_version',
+		targetType: 'campaign',
+		targetId: campaign.id,
+		metadata: { pack: pack.slug, version, previousVersion: inForce.version }
+	});
+	await publishOpsEvent(tx, organizationId, 'campaign.updated', campaign.id);
+	return { campaign: seed.slug, outcome: 'announced', version };
+}
+
+/**
+ * The pack campaign's chances per unit on the organization's variants (`--with-chances`): every variant of each
+ * product by slug, like a campaign the pack adds (addCampaign). Refuses a product the organization does not have and
+ * a value outside 1 to MAX_CHANCES_PER_UNIT, before anything is written.
+ */
+async function packChances(tx: Tx, organizationId: string, seed: CampaignSeed): Promise<Record<string, number>> {
+	const slugs = Object.keys(seed.chancesPerUnit);
+	const rows = slugs.length
+		? await tx
+				.select({ slug: s.products.slug, variantId: s.productVariants.id })
+				.from(s.products)
+				.innerJoin(s.productVariants, eq(s.productVariants.productId, s.products.id))
+				.where(and(eq(s.products.organizationId, organizationId), inArray(s.products.slug, slugs)))
+				.orderBy(asc(s.productVariants.createdAt), asc(s.productVariants.id))
+		: [];
+	const entriesPerUnit: Record<string, number> = {};
+	for (const [slug, perUnit] of Object.entries(seed.chancesPerUnit)) {
+		if (!Number.isInteger(perUnit) || perUnit < 1 || perUnit > MAX_CHANCES_PER_UNIT) {
+			throw new ClientPackRefusedError(`campaign.chancesPerUnit: ${slug} gives ${perUnit} chances; one unit gives 1 to ${MAX_CHANCES_PER_UNIT}. Nothing changed.`);
+		}
+		const variants = rows.filter((row) => row.slug === slug);
+		if (variants.length === 0) {
+			throw new ClientPackRefusedError(`campaign.chancesPerUnit: ${slug} is not a product of this organization yet; load the catalog first (--update --catalog). Nothing changed.`);
+		}
+		for (const variant of variants) entriesPerUnit[variant.variantId] = perUnit;
+	}
+	return entriesPerUnit;
 }
 
 /**

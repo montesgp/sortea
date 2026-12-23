@@ -1,4 +1,4 @@
-import type { CmsBlockKey } from '@sortea/domain';
+import { defaultLinkOrder, type CmsBlockKey } from '@sortea/domain';
 
 /**
  * Maps the site editor forms to block content and back. The API validates the
@@ -57,10 +57,40 @@ function galleryRows(form: FormData): GalleryRow[] {
 		}));
 }
 
+/**
+ * The link page's channels by their "Orden" number (`order.<channel>`); ties and empty or
+ * invalid numbers keep the default order, the empty ones last (odd/tasks/link-page.md S8).
+ */
+function linkOrder(form: FormData) {
+	const number = (channel: string) => {
+		const value = text(form, `order.${channel}`);
+		return value && Number.isFinite(Number(value)) ? Number(value) : Infinity;
+	};
+	return [...defaultLinkOrder].sort((a, b) => number(a) - number(b) || defaultLinkOrder.indexOf(a) - defaultLinkOrder.indexOf(b));
+}
+
+/**
+ * Where the raffle link of /enlaces goes (odd/tasks/direct-raffle-checkout.md S3, S10): the shop, or the
+ * direct payment of the chosen product, which the API checks, straight or through /sorteo
+ * (odd/tasks/enlaces-via-sorteo.md S1). A form without the choice sends none, which the API reads as the shop.
+ */
+function raffleCheckout(form: FormData) {
+	const mode = text(form, 'raffleCheckoutMode');
+	if (mode === 'direct') return { raffleCheckout: { mode, variantId: text(form, 'raffleVariantId') } };
+	if (mode === 'sorteo') return { raffleCheckout: { mode: 'direct', variantId: text(form, 'raffleVariantId'), via: 'sorteo' } };
+	return mode ? { raffleCheckout: { mode: 'shop' } } : {};
+}
+
+/** The animation on the way to Mercado Pago (odd/tasks/checkout-loader.md S2); a form without it sends none, read as the simple one. */
+function checkoutLoader(form: FormData) {
+	const loader = text(form, 'checkoutLoader');
+	return loader ? { checkoutLoader: loader } : {};
+}
+
 export function blockContentFromForm(key: CmsBlockKey, form: FormData): Record<string, unknown> {
 	switch (key) {
 		case 'brand':
-			return { logo: optional(form, 'logo'), logoAlt: text(form, 'logoAlt'), tagline: text(form, 'tagline') };
+			return { logo: optional(form, 'logo'), logoAlt: text(form, 'logoAlt'), tagline: text(form, 'tagline'), linksSubtitle: optional(form, 'linksSubtitle') };
 		case 'home':
 			return {
 				heroStyle: text(form, 'heroStyle') || 'simple',
@@ -104,6 +134,9 @@ export function blockContentFromForm(key: CmsBlockKey, form: FormData): Record<s
 				note: optional(form, 'note'),
 				items: galleryRows(form)
 			};
+		case 'links':
+			// "Ninguno" sends an empty featured channel.
+			return { featured: optional(form, 'featured'), badge: optional(form, 'badge'), order: linkOrder(form), image: optional(form, 'image'), ...raffleCheckout(form), ...checkoutLoader(form) };
 		case 'legal.terms':
 		case 'legal.privacy':
 			return { version: text(form, 'version'), sections: rows(form, 'sections') };
@@ -167,6 +200,7 @@ const fieldLabels: Record<string, string> = {
 	logo: 'Logo',
 	logoAlt: 'Texto alternativo del logo',
 	tagline: 'Bajada',
+	linksSubtitle: 'Subtítulo de la página de enlaces',
 	heroTitle: 'Título principal',
 	heroLead: 'Texto principal',
 	heroImage: 'Imagen principal',
@@ -188,7 +222,12 @@ const fieldLabels: Record<string, string> = {
 	sections: 'Secciones',
 	lead: 'Bajada',
 	note: 'Aclaración',
-	items: 'Fotos'
+	items: 'Fotos',
+	featured: 'Destacado',
+	badge: 'Etiqueta del destacado',
+	order: 'Orden',
+	raffleCheckout: 'Destino del link del sorteo',
+	checkoutLoader: 'Animación al ir al pago'
 };
 
 /** The part of a row the API rejected, by the last segment of its path. */

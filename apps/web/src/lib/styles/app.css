@@ -103,21 +103,6 @@ a:hover {
 	font-size: var(--step-2);
 }
 
-/*
- * Hanging inverted punctuation for a display heading that opens with "¡" or
- * "¿": the mark sits outside the text edge, shifted by its own width, so the
- * first letter of every line aligns whatever the tenant font. Display faces
- * draw these marks for lowercase text (they drop about 0.2em below the
- * baseline) and none of the offered fonts has a case-sensitive form, so the
- * mark is raised to span baseline to cap height like the uppercase letters.
- * Being out of flow, the mark would read as a separate word: mark it
- * aria-hidden and give the heading its full text as aria-label.
- */
-.hanging-punctuation {
-	position: absolute;
-	translate: -100% -0.19em;
-}
-
 .muted {
 	color: var(--muted);
 }
@@ -239,6 +224,16 @@ a:hover {
 
 .row > .field:has(> :nth-child(4)) {
 	grid-row: span 4;
+}
+
+/* Label, input, format checks, hint and error: without its own tracks the error
+   lands on the hint (odd/tasks/direct-raffle-checkout.md S21). */
+.row > .field:has(> :nth-child(5)) {
+	grid-row: span 5;
+}
+
+.row > .field:has(> :nth-child(6)) {
+	grid-row: span 6;
 }
 
 .row > .field > * + * {
@@ -384,6 +379,41 @@ input[type='radio'] {
 
 .notice.ok {
 	border-left-color: var(--success);
+}
+
+/* A success notice that can be closed (owner-feedback-2026-11-29 S3): the message and the button on one row. */
+.notice.dismissible {
+	display: flex;
+	align-items: flex-start;
+	gap: 0.75rem;
+}
+
+.notice-message {
+	flex: 1;
+	min-width: 0;
+}
+
+.notice-close {
+	flex: none;
+	display: inline-grid;
+	place-items: center;
+	width: 2rem;
+	height: 2rem;
+	margin: -0.35rem -0.5rem -0.35rem 0;
+	padding: 0;
+	border: 0;
+	border-radius: var(--radius-sm);
+	background: transparent;
+	color: var(--muted);
+	font: inherit;
+	font-size: 1.35rem;
+	line-height: 1;
+	cursor: pointer;
+}
+
+.notice-close:hover {
+	color: var(--text);
+	background: color-mix(in srgb, var(--text) 8%, transparent);
 }
 
 .panel {

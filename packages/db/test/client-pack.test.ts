@@ -766,7 +766,7 @@ describe('validateClientPack', () => {
 			expect.stringMatching(/^theme: radius: /),
 			'products: slug manual is repeated',
 			'pitches: no product missing',
-			'campaign.chancesPerUnit: manual must be a whole number of at least 1',
+			'campaign.chancesPerUnit: manual must be a whole number from 1 to 150',
 			'campaign.chancesPerUnit: no product ghost'
 		]);
 	});

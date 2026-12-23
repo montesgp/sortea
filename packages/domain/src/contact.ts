@@ -115,8 +115,12 @@ export function publicContact(contact: Partial<Record<keyof PublicContact, unkno
 	return result;
 }
 
-/** Social networks an organization may link from its public site (S8, feedback 2026-10-18). */
-export const socialNetworks = { instagram: 'Instagram', tiktok: 'TikTok', youtube: 'YouTube', facebook: 'Facebook' } as const;
+/**
+ * Social networks an organization may link from its public site (S8, feedback 2026-10-18),
+ * in the order the site and the forms list them. YouTube Shorts has a link of its own
+ * (odd/tasks/link-page.md S3).
+ */
+export const socialNetworks = { instagram: 'Instagram', tiktok: 'TikTok', youtube: 'YouTube', youtubeShorts: 'YouTube Shorts', facebook: 'Facebook' } as const;
 export type SocialNetwork = keyof typeof socialNetworks;
 export type SocialLinks = Partial<Record<SocialNetwork, string>>;
 
@@ -124,6 +128,7 @@ const socialHosts: Record<SocialNetwork, string[]> = {
 	instagram: ['instagram.com'],
 	tiktok: ['tiktok.com'],
 	youtube: ['youtube.com', 'youtu.be'],
+	youtubeShorts: ['youtube.com', 'youtu.be'],
 	facebook: ['facebook.com', 'fb.com']
 };
 
@@ -158,10 +163,16 @@ const socialField = (network: SocialNetwork) =>
 
 /** The links as stored in settings: an empty field removes that network. */
 export const socialLinksSchema = z
-	.object({ instagram: socialField('instagram'), tiktok: socialField('tiktok'), youtube: socialField('youtube'), facebook: socialField('facebook') })
+	.object({
+		instagram: socialField('instagram'),
+		tiktok: socialField('tiktok'),
+		youtube: socialField('youtube'),
+		youtubeShorts: socialField('youtubeShorts'),
+		facebook: socialField('facebook')
+	})
 	.transform((links): SocialLinks => Object.fromEntries(Object.entries(links).filter(([, value]) => value)));
 
-/** What the public site may show: only valid links of the four networks, whatever is stored. */
+/** What the public site may show: only valid links of the known networks, whatever is stored. */
 export function publicSocial(stored: Partial<Record<string, unknown>> | null | undefined): SocialLinks {
 	const result: SocialLinks = {};
 	for (const network of Object.keys(socialNetworks) as SocialNetwork[]) {

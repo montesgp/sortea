@@ -2,6 +2,7 @@ import { fail } from '@sveltejs/kit';
 import type { AppDrawPreview } from '#lib/app-draw.js';
 import type { CouponLookup } from '#lib/coupon-lookup.js';
 import { BROADCAST_PARAM, EXTRACT_COUNT, typedPrefix, type AppPrizeDrawResult, type DrawRoomTiradaResult, type DrawRoomView, type QuinielaLivePreview } from '#lib/draw-room.js';
+import type { UrnCouponsPayload } from '#lib/draw-urn.js';
 import { drawnAtFromInput } from '#lib/quiniela.js';
 import { adminApi, adminLoad } from '#lib/server/admin.js';
 import type { ApiResult } from '#lib/server/api.js';
@@ -86,6 +87,16 @@ export const actions: Actions = {
 		const result = await adminApi<AppDrawPreview>(event, `/admin/campaigns/${event.params.id}/app-draw/preview`);
 		if (!result.ok) return refusal(result);
 		return { candidates: result.data };
+	},
+
+	/**
+	 * The coupons in play for "Mezclar" (raffle-upgrade-2026-12-23 S5): numbers and abbreviated
+	 * names only, read for the urn and written nowhere. Mixing never reaches a tirada.
+	 */
+	cupones: async (event) => {
+		const result = await adminApi<UrnCouponsPayload>(event, `/admin/campaigns/${event.params.id}/app-draw/coupons`);
+		if (!result.ok) return refusal(result);
+		return { coupons: result.data };
 	},
 
 	/** One tirada for the chosen unit: stored by the API before it answers; the screen only reveals it. */

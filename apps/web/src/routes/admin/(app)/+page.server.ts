@@ -34,13 +34,16 @@ export interface Overview {
 		/** Approved payments Mercado Pago has not reported a fee for yet (S5). */
 		feesPendingPayments: number;
 		expensesMinor: number;
+		/** sales − refunds − fees: what the sales leave before prizes and expenses. */
+		netSalesMinor: number;
 		/** sales − refunds − fees − prizes − expenses (ADR 0025). */
 		projectedNetMinor: number;
 	};
 	/** Only with a campaign scope. */
 	balance: CampaignBalance | null;
 	daily: { day: string; totalMinor: number; orders: number }[];
-	recent: { reference: string; status: string; totalMinor: number; buyer: string; updatedAt: string }[];
+	/** `at` is when its status happened: created, paid, expired or the last change (odd/tasks/order-buyer-data.md S5). */
+	recent: { id: string; reference: string; status: string; totalMinor: number; buyer: string; at: string }[];
 	alerts: { kind: string; count: number | null; message: string }[];
 }
 

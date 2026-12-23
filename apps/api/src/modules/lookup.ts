@@ -57,9 +57,11 @@ export async function lookupRoutes(app: FastifyInstance) {
 			const challengeId = await deps.db.withTenant(tenant.id, async (tx) => {
 				const contact = document.ok ? await findContact(tx, document.type, document.number) : null;
 				const recent = contact ? await recentChallenges(tx, contact.id, deps.now()) : 0;
-				const deliver = contact && recent < 3;
+				// A direct-link payer Mercado Pago gave no email for gets no code (odd/tasks/direct-raffle-checkout.md S6).
+				const ownEmail = contact?.email ?? null;
+				const deliver = contact && ownEmail !== null && recent < 3;
 				// Null is the contact's own email; the others come from its orders.
-				const recipients: (string | null)[] = deliver ? [null, ...(await otherEmails(tx, contact.id, contact.email, MAX_RECIPIENTS - 1))] : [null];
+				const recipients: (string | null)[] = deliver ? [null, ...(await otherEmails(tx, contact.id, ownEmail, MAX_RECIPIENTS - 1))] : [null];
 				for (const [index, email] of recipients.entries()) {
 					const code = generateOtp();
 					// The first code carries the request's id, the one the buyer gets back.
@@ -140,6 +142,8 @@ export async function lookupRoutes(app: FastifyInstance) {
 			const ok = await deps.db.withTenant(tenant.id, async (tx) => {
 				const [order] = await tx.select().from(s.orders).where(eq(s.orders.reference, body.reference));
 				if (!order || !safeEqualHex(order.accessCodeHash, hashWithPepper(pepper, body.accessCode))) return false;
+				// A direct-link order waiting for its payment has no buyer to open purchases for yet (odd/tasks/direct-raffle-checkout.md S1).
+				if (!order.contactId) return false;
 				await createSession(tx, tenant, pepper, order.contactId, order.id, token, deps.now());
 				return true;
 			});

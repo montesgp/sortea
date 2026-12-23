@@ -159,8 +159,8 @@ describe('resend action', () => {
 describe('order page load', () => {
 	it('reads the notice of a resend from the address it redirected to', async () => {
 		adminLoad.mockResolvedValue(order);
-		expect(await load(fakeEvent({}, '?reenvio=listo'))).toEqual({ order, resent: true });
-		expect(await load(fakeEvent({}))).toEqual({ order, resent: false });
+		expect(await load(fakeEvent({}, '?reenvio=listo'))).toEqual({ order, resent: true, named: false, back: '/admin/pedidos', backQuery: '' });
+		expect(await load(fakeEvent({}))).toEqual({ order, resent: false, named: false, back: '/admin/pedidos', backQuery: '' });
 		expect(adminLoad).toHaveBeenCalledWith(expect.anything(), `/admin/orders/${order.id}`);
 	});
 });

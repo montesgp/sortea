@@ -140,6 +140,32 @@ describe('alias in the panel session (S4)', () => {
 	});
 });
 
+// odd/tasks/checkout-insights.md S6: the campaign page links to the platform's conversion page only for platform
+// staff, whatever role they also hold in the organization, so the session says so and names the organization.
+describe('platform staff in the panel session (S6)', () => {
+	const session = async (as: Record<string, string>) => {
+		const response = await ctx.app.inject({ method: 'GET', url: '/admin/session', headers: as });
+		expect(response.statusCode, response.body).toBe(200);
+		return response.json();
+	};
+
+	it('says platform staff is platform staff, with or without a role in the organization', async () => {
+		const tenant = await createTenant(ctx, 'staff-session');
+		expect(await session({ ...staff, 'x-tenant-host': tenant.host })).toMatchObject({ role: 'platform_superadmin', platformAdmin: true, organization: { id: tenant.id } });
+		await ctx.db.withPlatform((db) => db.insert(s.platformAdmins).values({ userId: tenant.ownerId, email: `owner-staff-${tenant.id.slice(0, 8)}@test` }));
+		expect(await session(await adminHeaders(ctx, tenant))).toMatchObject({ role: 'org_owner', platformAdmin: true, organization: { id: tenant.id } });
+	});
+
+	it('says no for every organization role, the owner included', async () => {
+		const tenant = await createTenant(ctx, 'member-session');
+		for (const userId of [tenant.ownerId, tenant.operatorId]) {
+			const body = await session(await adminHeaders(ctx, tenant, userId));
+			expect(body.platformAdmin).toBe(false);
+			expect(body.organization.id).toBe(tenant.id);
+		}
+	});
+});
+
 describe('suspended organization (S13)', () => {
 	let tenant: TenantFixture;
 	const setStatus = (status: 'active' | 'suspended') =>

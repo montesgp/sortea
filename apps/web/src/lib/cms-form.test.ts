@@ -78,7 +78,9 @@ describe('block content from the editor form', () => {
 		expect(blockContentFromForm('announcement', form({ text: 'Aviso', linkUrl: '' }))).toMatchObject({ enabled: false, linkUrl: null });
 		// Owner feedback 2026-11-15 S3: the switch for the campaign closing first.
 		expect(blockContentFromForm('announcement', form({ text: 'Aviso', showClosingCampaign: 'on' }))).toMatchObject({ showClosingCampaign: true });
-		expect(blockContentFromForm('brand', form({ logo: '', logoAlt: 'Taller Demo', tagline: 'Motos' }))).toEqual({ logo: null, logoAlt: 'Taller Demo', tagline: 'Motos' });
+		expect(blockContentFromForm('brand', form({ logo: '', logoAlt: 'Taller Demo', tagline: 'Motos' }))).toEqual({ logo: null, logoAlt: 'Taller Demo', tagline: 'Motos', linksSubtitle: null });
+		// odd/tasks/link-page.md S4: the link page's own subtitle, empty when not set.
+		expect(blockContentFromForm('brand', form({ logo: '', logoAlt: 'Taller Demo', tagline: 'Motos', linksSubtitle: ' Motos con historia ' }))).toMatchObject({ linksSubtitle: 'Motos con historia' });
 		expect(blockContentFromForm('seo', form({ title: 'Taller Demo', description: 'Taller', image: 'media:x', shopImage: '' }))).toEqual({ title: 'Taller Demo', description: 'Taller', image: 'media:x', shopImage: null });
 		// Owner feedback 2026-11-15d S4: the shop's own share image.
 		expect(blockContentFromForm('seo', form({ title: 'Taller Demo', description: 'Taller', image: '', shopImage: 'media:y' }))).toMatchObject({ image: null, shopImage: 'media:y' });
@@ -199,6 +201,7 @@ describe('content issues', () => {
 		expect(contentIssue({ issues: [{ path: 'services.1.body', message: 'Too small' }] }, 'No se pudo guardar')).toBe('Servicios, fila 2 (texto): Too small');
 		expect(contentIssue({ issues: [{ path: 'heroVideoUrl', message: 'Usá un enlace de YouTube (https)' }] }, 'x')).toBe('Video: Usá un enlace de YouTube (https)');
 		expect(contentIssue(undefined, 'No se pudo guardar')).toBe('No se pudo guardar');
+		expect(contentIssue({ issues: [{ path: 'linksSubtitle', message: 'Too big' }] }, 'x')).toBe('Subtítulo de la página de enlaces: Too big');
 	});
 });
 
@@ -219,5 +222,74 @@ describe('FAQ order in the editor', () => {
 		expect(faqPositionFromForm(form({ position: '' }))).toBe(0);
 		expect(faqPositionFromForm(form({}))).toBe(0);
 		expect(faqPositionFromForm(form({ position: String(nextFaqOrder([{ position: 3 }])) }))).toBe(4);
+	});
+});
+
+// odd/tasks/link-page.md S7, S8: one "Orden" number per channel, the featured radio and its badge.
+describe('link page from the editor form', () => {
+	const orders = (numbers: Record<string, string>) => Object.fromEntries(Object.entries(numbers).map(([channel, order]) => [`order.${channel}`, order]));
+
+	it('sorts the channels by their number, ties and empty numbers in the default order', () => {
+		const content = blockContentFromForm(
+			'links',
+			form({
+				...orders({ raffle: '1', site: '2', instagram: '3', facebook: '3', tiktok: '9', youtube: '4', youtubeShorts: '', maps: '5', whatsapp: '4' }),
+				featured: 'raffle',
+				badge: ' Sorteo en curso '
+			})
+		);
+		expect(content).toEqual({
+			featured: 'raffle',
+			badge: 'Sorteo en curso',
+			order: ['raffle', 'site', 'facebook', 'instagram', 'youtube', 'whatsapp', 'maps', 'tiktok', 'youtubeShorts'],
+			image: null
+		});
+	});
+
+	it('features nothing with "Ninguno" and keeps an empty badge as none', () => {
+		expect(blockContentFromForm('links', form({ featured: '', badge: '', image: '' }))).toEqual({
+			featured: null,
+			badge: null,
+			order: ['raffle', 'facebook', 'instagram', 'youtube', 'youtubeShorts', 'tiktok', 'maps', 'whatsapp', 'site'],
+			image: null
+		});
+	});
+
+	// odd/tasks/direct-raffle-checkout.md S3, S10: the raffle link goes to the shop or straight to Mercado Pago for one product.
+	it('sends the raffle link destination: the shop, or the direct payment with its product', () => {
+		const variantId = '00000000-0000-4000-8000-000000000001';
+		expect(blockContentFromForm('links', form({ featured: 'raffle', raffleCheckoutMode: 'shop', raffleVariantId: variantId }))).toMatchObject({ raffleCheckout: { mode: 'shop' } });
+		expect(blockContentFromForm('links', form({ featured: 'raffle', raffleCheckoutMode: 'direct', raffleVariantId: variantId }))).toMatchObject({ raffleCheckout: { mode: 'direct', variantId } });
+		// Without a product the API answers under the field.
+		expect(blockContentFromForm('links', form({ featured: 'raffle', raffleCheckoutMode: 'direct', raffleVariantId: '' }))).toMatchObject({ raffleCheckout: { mode: 'direct', variantId: '' } });
+	});
+
+	// odd/tasks/enlaces-via-sorteo.md S1: the third choice is the direct payment through /sorteo, with the same product.
+	it('sends the direct payment through /sorteo with its product, and the plain direct payment without the choice', () => {
+		const variantId = '00000000-0000-4000-8000-000000000001';
+		expect(blockContentFromForm('links', form({ featured: 'raffle', raffleCheckoutMode: 'sorteo', raffleVariantId: variantId })).raffleCheckout).toEqual({ mode: 'direct', variantId, via: 'sorteo' });
+		expect(blockContentFromForm('links', form({ featured: 'raffle', raffleCheckoutMode: 'direct', raffleVariantId: variantId })).raffleCheckout).toEqual({ mode: 'direct', variantId });
+	});
+
+	// odd/tasks/checkout-loader.md S2: the animation on the way to Mercado Pago.
+	it('sends the checkout animation when the form has it', () => {
+		expect(blockContentFromForm('links', form({ featured: 'raffle', raffleCheckoutMode: 'direct', checkoutLoader: 'engine' }))).toMatchObject({ checkoutLoader: 'engine' });
+		expect(blockContentFromForm('links', form({ featured: 'raffle', checkoutLoader: 'simple' }))).toMatchObject({ checkoutLoader: 'simple' });
+		expect(blockContentFromForm('links', form({ featured: 'raffle' }))).not.toHaveProperty('checkoutLoader');
+		expect(contentIssue({ issues: [{ path: 'checkoutLoader', message: 'Animación desconocida' }] }, 'x')).toBe('Animación al ir al pago: Animación desconocida');
+	});
+
+	it("names the raffle link destination in the API's message", () => {
+		expect(contentIssue({ issues: [{ path: 'raffleCheckout.variantId', message: 'Elegí un producto activo' }] }, 'x')).toBe('Destino del link del sorteo: Elegí un producto activo');
+	});
+
+	// S9: the image a shared /enlaces link shows.
+	it('keeps the chosen preview image', () => {
+		expect(blockContentFromForm('links', form({ featured: 'raffle', image: 'media:org/enlaces.png' }))).toMatchObject({ image: 'media:org/enlaces.png' });
+	});
+
+	it('names the link page fields in its problems', () => {
+		expect(contentIssue({ issues: [{ path: 'badge', message: 'Usá hasta 40 caracteres' }] }, 'x')).toBe('Etiqueta del destacado: Usá hasta 40 caracteres');
+		expect(contentIssue({ issues: [{ path: 'featured', message: 'Canal desconocido' }] }, 'x')).toBe('Destacado: Canal desconocido');
 	});
 });

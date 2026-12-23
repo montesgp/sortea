@@ -141,3 +141,7 @@ All under the admin campaign routes, permission `campaigns.operate` (the one tha
 ## Amendment, 2026-11-14: winners named without consent
 
 Owner feedback 2026-11-14 S3 removes the `winner_publicity` consent that the coupon lookup and the winners section followed (Decision, "Coupon lookup" and "Winners"). An award holder, from the app or the Quiniela, is now named with name, city and chances in the lookup, the draw room's winners table and winner card, and the public winners table; the reel keeps the masked name of every candidate. Never document, address, email or phone (SECURITY.md, ADR 0010 amendment of 2026-11-14).
+
+## Amendment, 2026-11-26: no city on air
+
+The owner (odd/tasks/direct-raffle-checkout.md S25, L19) drops the city from the 2026-11-14 amendment: the lookup, the draw room's winners table and winner card, and the public winners table name an award holder with name and chances only. Admins see the location on the awards board (`orders.pii`), and staff asks the winner for the address (ADR 0010 amendment of 2026-11-26).

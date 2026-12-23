@@ -50,6 +50,25 @@ describe('checkout result page', () => {
 		expect(render_('expired', { chances: null })).not.toContain('chances-badge');
 	});
 
+	// odd/tasks/direct-raffle-checkout.md S18: the opening mark is part of the heading's text, in line with it.
+	it('the paid heading keeps its opening ¡ in line with the text, not hanging outside it (S18)', () => {
+		const html = page('paid');
+		const heading = /<h1[^>]*>([\s\S]*?)<\/h1>/.exec(html)![1]!;
+		expect(heading.replace(/<[^>]+>/g, '')).toBe('¡Listo! Tu compra está confirmada');
+		expect(html).not.toContain('hanging-punctuation');
+		expect(heading).toMatch(/^<span class="mark[^"]*">¡<\/span>Listo!/);
+	});
+
+	// S19: the screenshot is suggested first, set apart from the rest of the hint.
+	it('suggests a screenshot of the page, highlighted apart from the rest of the hint (S19)', () => {
+		const html = page('paid');
+		expect(html).toMatch(/<p class="save-hint[^"]*"><strong[^>]*>Sacale una captura a esta pantalla\.<\/strong> /);
+		expect(text(html)).toContain(
+			'Sacale una captura a esta pantalla. También podés guardar el comprobante y el código: con ellos ves esta compra desde Consultar sin recibir un email.'
+		);
+		expect(text(html)).not.toContain('Guardá el comprobante y el código');
+	});
+
 	it('a paid order offers "Copiar resumen" (owner feedback 2026-11-11b, S1)', () => {
 		const html = render(ResultPage, { props: { data: { order: { ...order('paid'), entries: [7, 8], chances: { count: 2, campaign: 'Moto 0 km' } }, accessCode: 'Y6GZQ6SUXF' } } as never }).body;
 		expect(html).toMatch(/<button[^>]*type="button"[^>]*>Copiar resumen<\/button>/);
@@ -84,7 +103,8 @@ describe('checkout result page', () => {
 		expect(shown).toContain('No pudimos consultar el estado de tu compra ahora');
 		expect(shown).toContain('MG-NBAK33CK');
 		expect(shown).toContain('Si ya pagaste, no pagues de nuevo');
-		expect(html).toContain('href="/checkout/resultado?ref=MG-NBAK33CK"');
+		// The site's own link says so (`consulta`), so opening it is not counted as a return from Mercado Pago (checkout-insights S2).
+		expect(html).toContain('href="/checkout/resultado?ref=MG-NBAK33CK&amp;consulta=1"');
 		expect(shown).not.toContain('No encontramos');
 	});
 
@@ -93,10 +113,93 @@ describe('checkout result page', () => {
 		expect(shown).toContain('No encontramos tu compra en este navegador');
 	});
 
+	// odd/tasks/direct-raffle-checkout.md S4, S6: a direct-link order lands here like a cart's; when
+	// Mercado Pago gave no email nothing was sent, so the page never claims an email went out.
+	it('a paid direct-link order without an email shows its purchase data and chances, without an email line', () => {
+		const paid = { ...order('paid'), email: null, items: [{ name: 'Calcomanía digital', quantity: 1, kind: 'digital', lineTotalMinor: 550_000 }], totalMinor: 550_000, entries: [12], chances: { count: 1, campaign: 'Moto 0 km' } };
+		const html = render(ResultPage, { props: { data: { order: paid, accessCode: 'Y6GZQ6SUXF', reference: 'MG-NBAK33CK', unavailable: false } } as never }).body;
+		const shown = text(html);
+		expect(shown).toContain('Tu compra está confirmada');
+		expect(shown).not.toContain('Te enviamos');
+		expect(shown).not.toContain('null');
+		expect(shown).toContain('MG-NBAK33CK');
+		expect(shown).toContain('Y6GZQ6SUXF');
+		expect(shown).toContain('+1 chance para Moto 0 km');
+		expect(shown).toContain('Tus chances (1): N.º 0012');
+		expect(html).toMatch(/<button[^>]*type="button"[^>]*>Copiar resumen<\/button>/);
+		// With an email, the line stays as it is.
+		expect(text(page('paid'))).toContain('Te enviamos el comprobante y los enlaces de descarga a te***@testuser.com.');
+	});
+
+	it('a direct-link order waiting for its payment shows like a cart order', () => {
+		const html = render(ResultPage, { props: { data: { order: { ...order('pending_payment'), email: null }, accessCode: 'Y6GZQ6SUXF' } } as never }).body;
+		expect(text(html)).toContain('Estamos esperando la confirmación de Mercado Pago');
+		expect(text(html)).not.toContain('null');
+	});
+
 	it('a paid order offers no new purchase', () => {
 		const shown = text(page('paid'));
 		expect(shown).toContain('Tu compra está confirmada');
 		expect(shown).not.toContain('Volver a la tienda');
 		expect(shown).not.toContain('Si no llegaste a pagar');
+	});
+	// odd/tasks/hotfix-2026-12-20.md S3: a paid order with chances offers its ticket, the email's PNG, to save on the phone.
+	describe('the ticket of a paid order with chances (S3)', () => {
+		const paid = (extra: Record<string, unknown> = {}) =>
+			render(ResultPage, { props: { data: { order: { ...order('paid'), entries: [7, 8], chances: { count: 2, campaign: 'Moto 0 km' }, ...extra }, accessCode: 'Y6GZQ6SUXF', reference: 'MG-NBAK33CK' } } as never }).body;
+		const block = (html: string) => /<section class="ticket[^"]*"[\s\S]*?<\/section>/.exec(html)?.[0] ?? null;
+		const href = '/checkout/resultado/ticket?ref=MG-NBAK33CK';
+
+		it('shows the ticket and a download link with the hand, right after the heading and the email line', () => {
+			const html = paid();
+			const ticket = block(html)!;
+			expect(ticket).not.toBeNull();
+			const shown = text(ticket);
+			expect(shown).toContain('Ya tenés todo en tu email.');
+			expect(shown).toContain('Tu ticket tiene tus chances, para que las revises el día del sorteo.');
+			const link = /<a[^>]*>[\s\S]*?<\/a>/.exec(ticket)![0];
+			expect(link).toContain(`href="${href.replace('&', '&amp;')}"`);
+			expect(link).toMatch(/ download(="[^"]*")?[\s>]/);
+			expect(link).toMatch(/class="button primary[^"]*"/);
+			expect(text(link)).toBe('Descargar mi ticket');
+			expect(ticket).toContain('add-nudge');
+			const image = /<img[^>]*>/.exec(ticket)![0];
+			expect(image).toContain(`src="${href}"`);
+			expect(image).toContain('alt="Tu ticket con las chances de la compra MG-NBAK33CK"');
+			expect(image).toContain('loading="lazy"');
+			expect(image).toContain('decoding="async"');
+			// After the heading and the email line, before the receipt panel.
+			expect(html.indexOf('Te enviamos el comprobante')).toBeLessThan(html.indexOf(ticket));
+			expect(html.indexOf(ticket)).toBeLessThan(html.indexOf('class="panel receipt'));
+		});
+
+		it('without an email on the order, offers the ticket without saying it is in the email', () => {
+			const shown = text(block(paid({ email: null }))!);
+			expect(shown).not.toContain('Ya tenés todo en tu email.');
+			expect(shown).toContain('Descargar mi ticket');
+			expect(shown).toContain('Tu ticket tiene tus chances, para que las revises el día del sorteo.');
+		});
+
+		it('is not offered while the payment waits, after it fails or expires, or for a purchase without chances', () => {
+			for (const status of ['pending_payment', 'payment_failed', 'expired']) {
+				const html = render(ResultPage, { props: { data: { order: { ...order(status), entries: [], chances: { count: 2, campaign: 'Moto 0 km' } }, accessCode: 'Y6GZQ6SUXF' } } as never }).body;
+				expect(block(html), status).toBeNull();
+				expect(html).not.toContain('Descargar mi ticket');
+			}
+			const withoutChances = page('paid');
+			expect(block(withoutChances)).toBeNull();
+			expect(withoutChances).not.toContain('/checkout/resultado/ticket');
+			// The rest of a paid order stays: the receipt, the screenshot hint and "Copiar resumen".
+			expect(text(withoutChances)).toContain('Sacale una captura a esta pantalla.');
+			expect(withoutChances).toMatch(/<button[^>]*type="button"[^>]*>Copiar resumen<\/button>/);
+		});
+
+		it('keeps the receipt panel, the screenshot hint and "Copiar resumen" beside the ticket', () => {
+			const html = paid();
+			expect(html).toContain('class="panel receipt');
+			expect(text(html)).toContain('Sacale una captura a esta pantalla.');
+			expect(text(html)).toContain('Tus chances (2): N.º 0007, N.º 0008');
+			expect(html).toMatch(/<button[^>]*type="button"[^>]*>Copiar resumen<\/button>/);
+		});
 	});
 });

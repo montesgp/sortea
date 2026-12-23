@@ -3,7 +3,7 @@ import { createRequire } from 'node:module';
 import { Resvg } from '@resvg/resvg-wasm';
 import { platformTheme, type FontFamily } from '@sortea/domain';
 import { describe, expect, it } from 'vitest';
-import { readTicketImage, renderTicket, TICKET_MAX_BYTES, TICKET_MAX_NUMBERS, TICKET_WIDTH, ticketDrawDate, ticketSvg, ticketView, type TicketBrand } from '../src/ticket';
+import { readTicketImage, renderTicket, TICKET_MAX_BYTES, TICKET_WIDTH, ticketDrawDate, ticketSvg, ticketView, type TicketBrand, type TicketHolding } from '../src/index';
 
 // Owner feedback 2026-11-10 S9: a ticket in the organization's style that the buyer can save
 // on the phone, attached to the purchase email. No wallets for now. The ticket carries the
@@ -21,7 +21,7 @@ const brand: TicketBrand = {
 	site: 'tallerdemo.example'
 };
 // The fictional Taller Demo logo the web serves (apps/web/static/tenants/taller-demo).
-const logo = { contentType: 'image/png' as const, bytes: new Uint8Array(readFileSync(new URL('../../web/static/tenants/taller-demo/logo.png', import.meta.url))) };
+const logo = { contentType: 'image/png' as const, bytes: new Uint8Array(readFileSync(new URL('../../../apps/web/static/tenants/taller-demo/logo.png', import.meta.url))) };
 
 // A stored order carries more than the ticket may show: everything but the first name stays off it.
 const storedOrder = {
@@ -31,6 +31,16 @@ const storedOrder = {
 };
 const campaign = { title: 'Moto 0 km & casco <edición 2026>', entryDigits: 4, drawAt: new Date('2026-12-13T00:00:00Z'), timezone: 'America/Argentina/Buenos_Aires' };
 const view = (numbers: readonly number[], overrides: Partial<TicketBrand> = {}) => ticketView({ brand: { ...brand, ...overrides }, campaign, order: storedOrder, numbers });
+const span = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, index) => from + index);
+/** The ticket of a purchase whose buyer holds `held` in the campaign (raffle upgrade S3). */
+const accumulated = (numbers: readonly number[], held: TicketHolding, overrides: Partial<TicketBrand> = {}, entryDigits = 4) =>
+	ticketView({ brand: { ...brand, ...overrides }, campaign: { ...campaign, entryDigits, held }, order: storedOrder, numbers });
+/** The coupon chips drawn: the texts in the display font at chip size. */
+const chipLabels = (svg: string) => [...svg.matchAll(/<text[^>]*text-anchor="middle"[^>]*>([^<]*)<\/text>/g)].map((match) => match[1]!);
+const chipSize = (label: string) => {
+	const [from, to = from] = label.split(' al ').map(Number);
+	return to! - from! + 1;
+};
 
 /** The words the ticket draws, in order, as a reader sees them (long lines wrap into several texts). */
 const shownText = (svg: string) =>
@@ -73,7 +83,7 @@ describe('purchase ticket (S9)', () => {
 		// Escaped in the SVG, shown as typed.
 		expect(svg).not.toContain('<edición');
 		expect(shownText(svg)).toContain('Moto 0 km & casco <edición 2026>');
-		for (const shown of ['Taller Demo', 'Juana', 'MG-TEST0001', 'N.º 0007', 'N.º 0008', 'N.º 1234', '3 chances', 'FECHA DEL SORTEO', '12/12/2026 21:00', 'tallerdemo.example']) {
+		for (const shown of ['Taller Demo', 'Juana', 'MG-TEST0001', '0007 al 0008', '>1234<', '3 chances', 'FECHA DEL SORTEO', '12/12/2026 21:00', 'tallerdemo.example']) {
 			expect(svg, shown).toContain(shown);
 		}
 		// The organization's theme: its colors and fonts.
@@ -96,16 +106,14 @@ describe('purchase ticket (S9)', () => {
 		expect(svg).toContain('1 chance');
 		expect(svg).not.toContain('1 chances');
 		expect(svg).not.toContain('FECHA DEL SORTEO');
-		expect(svg).toContain('N.º 0042');
+		expect(chipLabels(svg)).toEqual(['0042']);
 	});
 
-	it('lists up to the cap and says how many more there are', async () => {
-		const numbers = Array.from({ length: TICKET_MAX_NUMBERS + 15 }, (_, index) => index);
-		const svg = await ticketSvg(view(numbers));
-		expect(svg).toContain(`N.º ${String(TICKET_MAX_NUMBERS - 1).padStart(4, '0')}`);
-		expect(svg).not.toContain(`N.º ${String(TICKET_MAX_NUMBERS).padStart(4, '0')}`);
-		expect(svg).toContain('y 15 chances más');
-		expect(svg).toContain(`${TICKET_MAX_NUMBERS + 15} chances`);
+	it('draws consecutive coupons as one range, however many there are, with no count of hidden ones', async () => {
+		const svg = await ticketSvg(view(span(0, 54)));
+		expect(chipLabels(svg)).toEqual(['0000 al 0054']);
+		expect(svg).toContain('55 chances');
+		expect(svg).not.toContain('más');
 	});
 
 	it('embeds the logo when there is one, instead of the name as a heading', async () => {
@@ -118,7 +126,7 @@ describe('purchase ticket (S9)', () => {
 		for (const [numbers, extra] of [
 			[[7], {}],
 			[Array.from({ length: 200 }, (_, index) => index * 37), { logo }],
-			[Array.from({ length: TICKET_MAX_NUMBERS }, (_, index) => 900_000 + index), { logo, fontDisplay: 'archivo', fontBody: 'inter-tight' }]
+			[Array.from({ length: 40 }, (_, index) => 900_000 + index * 2), { logo, fontDisplay: 'archivo', fontBody: 'inter-tight' }]
 		] as const) {
 			const digits = numbers[0]! >= 900_000 ? 6 : 4;
 			const png = await renderTicket(ticketView({ brand: { ...brand, ...extra }, campaign: { ...campaign, entryDigits: digits }, order: storedOrder, numbers }));
@@ -177,6 +185,63 @@ describe('purchase ticket (S9)', () => {
 	it('renders the same bytes for the same order, so every retry sends the same email', async () => {
 		const first = await renderTicket(view([7, 8]));
 		expect(Buffer.from(await renderTicket(view([7, 8]))).equals(Buffer.from(first))).toBe(true);
+	});
+});
+
+// odd/tasks/raffle-upgrade-2026-12-23.md S3: the ticket of a purchase shows everything the buyer holds in the
+// campaign up to it, as ranges, with the total, in one image within the size budget.
+describe('accumulated ticket (raffle upgrade S3)', () => {
+	const held: TicketHolding = { numbers: [...span(1, 100), ...span(2001, 2045), ...span(3001, 3015)], orders: 3 };
+
+	it('shows every coupon held as ranges, this purchase and the total in how many purchases', async () => {
+		const svg = await ticketSvg(accumulated(span(3001, 3015), held));
+		expect(chipLabels(svg)).toEqual(['0001 al 0100', '2001 al 2045', '3001 al 3015']);
+		expect(svg).toContain('>Juana · 160 chances</text>');
+		expect(shownText(svg)).toContain('Esta compra: 15 chances · Total: 160 chances en 3 compras');
+		expect(svg).not.toContain('más');
+		expect(textRight(svg)).toBeLessThanOrEqual(CONTENT_RIGHT + 1);
+	});
+
+	it('a first purchase keeps the ticket as it was: its own chances, without a total line', async () => {
+		const svg = await ticketSvg(accumulated([7, 8, 9], { numbers: [7, 8, 9], orders: 1 }));
+		expect(svg).toBe(await ticketSvg(view([7, 8, 9])));
+		expect(svg).not.toContain('Esta compra');
+		expect(svg).toContain('>Juana · 3 chances</text>');
+	});
+
+	it('never claims fewer chances than held: this purchase counts even if the holding left it out', async () => {
+		const svg = await ticketSvg(accumulated([50, 51], { numbers: [1, 2], orders: 2 }));
+		expect(chipLabels(svg)).toEqual(['0001 al 0002', '0050 al 0051']);
+		expect(svg).toContain('>Juana · 4 chances</text>');
+	});
+
+	it('in the worst case draws the ranges that fit, this purchase always among them, and counts the rest honestly', async () => {
+		// 5.000 coupons out of a pool of 10.000, every other number: 5.000 ranges from interleaved purchases.
+		const numbers = span(0, 9999).filter((number) => number % 2 === 0);
+		const own = [9998];
+		const svg = await ticketSvg(accumulated(own, { numbers, orders: 5000 }));
+		const labels = chipLabels(svg);
+		expect(labels).toContain('9998');
+		expect(labels.length).toBeGreaterThan(10);
+		const text = shownText(svg);
+		const [, rest, restChances] = text.match(/y ([\d.]+) rangos más \(([\d.]+) chances\): los ves todos en Consultar/)!;
+		const int = (value: string) => Number(value.replace(/\./g, ''));
+		expect(labels.length + int(rest!)).toBe(5000);
+		expect(labels.reduce((sum, label) => sum + chipSize(label), 0) + int(restChances!)).toBe(5000);
+		expect(text).toContain('Juana · 5.000 chances');
+		expect(text).toContain('Esta compra: 1 chance · Total: 5.000 chances en 5.000 compras');
+		expect(textRight(svg)).toBeLessThanOrEqual(CONTENT_RIGHT + 1);
+	});
+
+	it('stays within 300 KB and 1080 px wide in the worst case, with a logo and in every theme font', { timeout: 180_000 }, async () => {
+		const ranges = span(0, 9999).filter((number) => number % 3 !== 2);
+		for (const mode of ['dark', 'light'] as const) {
+			for (const font of fonts) {
+				const png = await renderTicket(accumulated(span(9990, 9991), { numbers: ranges, orders: 3334 }, { logo, palette: platformTheme[mode], fontDisplay: font, fontBody: font }));
+				expect(pngSize(png).width).toBe(TICKET_WIDTH);
+				expect(png.byteLength, `${mode} ${font}`).toBeLessThanOrEqual(TICKET_MAX_BYTES);
+			}
+		}
 	});
 });
 
